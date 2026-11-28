@@ -43,18 +43,31 @@ anywhere). Plus: kill orphaned `rec` children at startup (a crashed parent
 leaves sox recording forever), and a "still transcribing…" notification
 when the hotkey is pressed during BUSY (previously silently ignored).
 
-## 2. First transcription after standby takes ~20–40 s ("wait unnecessarily long")
+## 2. First transcription after idle takes ~30 s ("wait unnecessarily long")
 
-**Evidence**: musci-server keep-warm log: normal inference 0.83 s, but
-periodically 21–43 s — the 4 GB of MPS weights get paged out around standby;
-`time.sleep(240)` in the keep-warm thread freezes during sleep, and the
-first inference after wake pays the full page-in cost. If that first
-inference is the user's dictation, they wait.
+**Evidence** (2026-11-28 23:16, machine awake — not only post-standby):
 
-**Fix** (`musci-server.py`): NSWorkspaceDidWakeNotification observer
-(verified working) triggers an immediate warm-up inference at wake, so the
-cost is paid before the first dictation. Keep-warm heartbeat unchanged.
-Also: timestamped server logs + per-request duration logging.
+```
+23:15:12  keep-warm ok (heartbeat, 0.98s)     # silence path hot
+23:16:27  transcribed 168412 bytes in 30.41s  # first speech clip
+23:16:52  transcribed 141008 bytes in 1.04s   # every later clip
+```
+
+A 0.5 s silence heartbeat every 240 s does not keep the model warm. The
+feature extractor pads every clip to 30 s, but the encoder packs only the
+valid frames and the decoder emits one token on silence versus many on
+speech. Silence never touches the decoder weights, so macOS reclaims them
+and the next real dictation page-faults ~4 GB. The same log shows the
+silence heartbeat itself taking 8–20 s — and it held the request lock the
+whole time, so a dictation during a cold heartbeat waited on it too.
+
+**Fix** (`musci-server.py`): `mlock` every weight storage after load (16 KB
+pages, verified on MPS storages; `RLIMIT_MEMLOCK` raised in-process). Wired
+pages cannot be reclaimed, so there is nothing to fault back in. If mlock
+fails partway, a 20 s page-touch fallback reads one element per page and
+never takes the lock while a dictation holds it. Startup and wake run one
+real generation with `min_new_tokens=8`, because silence exits at token 1
+and never compiles the decoder path.
 
 ## 3. Intermittent empty transcription on healthy audio → "no speech detected"
 
@@ -88,6 +101,9 @@ mic-poller, archives) is what made today's full diagnosis possible.
   transcribe through the fixed server.
 - `test_idle_bug_rescue.py` — quiet-audio level robustness (2026-11-18).
 - Wake observer wiring verified standalone (manual notification post).
+- `mlock` of an MPS storage verified (512 MB pin, `pagesize` = 16384).
+  Post-deploy: server log must say `pinned N GB of weights (mlock)`, and a
+  transcription of an archived wav right after startup must be ~1 s, not ~30 s.
 - Crash fix verified by code + compile; real-world confirmation = absence of
   new crash reports in `~/Library/Logs/DiagnosticReports/` after standby
   cycles.
