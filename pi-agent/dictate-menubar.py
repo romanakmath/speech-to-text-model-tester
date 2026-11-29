@@ -540,6 +540,12 @@ class DictateApp(rumps.App):
         except Exception as e:
             log(f"audio probe skipped: {type(e).__name__}: {e}")
         try:
+            with urllib.request.urlopen("http://127.0.0.1:31046/health", timeout=1) as r:
+                if not json.loads(r.read().decode()).get("loaded", True):
+                    self._ov("show", "loading model…", (0.15, 0.40, 0.85))
+        except Exception:
+            pass
+        try:
             req = urllib.request.Request(MUSCI_URL, data=audio,
                 headers={"Content-Type": "audio/wav"}, method="POST")
             with urllib.request.urlopen(req, timeout=120) as r:

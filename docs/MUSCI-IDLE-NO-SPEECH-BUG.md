@@ -68,13 +68,18 @@ swapped**. The AppKit wake watcher was armed and never ran — this process
 has no run loop, so `NSWorkspaceDidWakeNotification` is never delivered.
 Lid opened 17:04, first dictation 17:24, **41.73 s**.
 
-**Fix:** a GPU read of one element per page of every weight (that is the
-access that marks the Metal heap active), every 30 s while awake, and
-within 2 s of wake via `kern.waketime` (no run loop required). A decode
-exercise (`min_new_tokens=8`) runs at startup, at wake, and every 5 min,
-because silence exits at token 1 and never compiles the decoder. The touch
-never takes the lock while a dictation holds it, and a skipped or failed
-pass is retried rather than assumed done.
+**What we stopped doing:** pinning or repeatedly touching the 4 GB heap so
+the OS cannot reclaim it. That keeps a dictation tool at ~5 GB all day for
+a few minutes of actual use, and it still did not make the first sentence
+after sleep instant.
+
+**Current design:** the weights live in a child process. The parent is a
+proxy. Measured idle: **17 MB**. While a burst is in progress the child
+holds ~6 GB; the first sentence pays the checkpoint load (~10 s, overlay
+says "loading model…"), later sentences are ~1 s. After 90 s with no
+request the child is exited — that is what returns the memory. Deleting
+the model inside one process did not: `empty_cache()` dropped the Metal
+heap and left **503 MB** of allocator pages behind.
 
 ## 3. Intermittent empty transcription on healthy audio → "no speech detected"
 
@@ -107,11 +112,9 @@ mic-poller, archives) is what made today's full diagnosis possible.
 - `test_empty_asr_retry.py` — post-deploy: all archived failed cycles must
   transcribe through the fixed server.
 - `test_idle_bug_rescue.py` — quiet-audio level robustness (2026-11-18).
-- Wake observer wiring verified standalone (manual notification post).
-- `mlock` of the CPU mapping does not pin the Metal heap (vmmap: 2.4 GB
-  IOAccelerator swapped despite a successful 4.09 GB mlock). Post-deploy:
-  server log must show `residency startup: touched N GB`, IOAccelerator
-  swapped near 0, and an archived-wav transcription ~1 s.
+- Idle parent footprint measured at 17 MB (14 MB RSS). After one
+  transcription and 90 s, log says `model released`, no worker process,
+  parent still 17 MB.
 - Crash fix verified by code + compile; real-world confirmation = absence of
   new crash reports in `~/Library/Logs/DiagnosticReports/` after standby
   cycles.
