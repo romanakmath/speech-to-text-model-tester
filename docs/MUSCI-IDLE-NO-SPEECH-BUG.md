@@ -61,13 +61,20 @@ and the next real dictation page-faults ~4 GB. The same log shows the
 silence heartbeat itself taking 8–20 s — and it held the request lock the
 whole time, so a dictation during a cold heartbeat waited on it too.
 
-**Fix** (`musci-server.py`): `mlock` every weight storage after load (16 KB
-pages, verified on MPS storages; `RLIMIT_MEMLOCK` raised in-process). Wired
-pages cannot be reclaimed, so there is nothing to fault back in. If mlock
-fails partway, a 20 s page-touch fallback reads one element per page and
-never takes the lock while a dictation holds it. Startup and wake run one
-real generation with `min_new_tokens=8`, because silence exits at token 1
-and never compiles the decoder path.
+**First attempt (failed, 2026-11-29):** `mlock` of `storage().data_ptr()`
+reported 4.09 GB pinned. It pins the CPU mapping, not the private Metal
+heap. `vmmap` after 18 h showed **2.4 GB of 4.4 GB IOAccelerator memory
+swapped**. The AppKit wake watcher was armed and never ran — this process
+has no run loop, so `NSWorkspaceDidWakeNotification` is never delivered.
+Lid opened 17:04, first dictation 17:24, **41.73 s**.
+
+**Fix:** a GPU read of one element per page of every weight (that is the
+access that marks the Metal heap active), every 30 s while awake, and
+within 2 s of wake via `kern.waketime` (no run loop required). A decode
+exercise (`min_new_tokens=8`) runs at startup, at wake, and every 5 min,
+because silence exits at token 1 and never compiles the decoder. The touch
+never takes the lock while a dictation holds it, and a skipped or failed
+pass is retried rather than assumed done.
 
 ## 3. Intermittent empty transcription on healthy audio → "no speech detected"
 
@@ -101,9 +108,10 @@ mic-poller, archives) is what made today's full diagnosis possible.
   transcribe through the fixed server.
 - `test_idle_bug_rescue.py` — quiet-audio level robustness (2026-11-18).
 - Wake observer wiring verified standalone (manual notification post).
-- `mlock` of an MPS storage verified (512 MB pin, `pagesize` = 16384).
-  Post-deploy: server log must say `pinned N GB of weights (mlock)`, and a
-  transcription of an archived wav right after startup must be ~1 s, not ~30 s.
+- `mlock` of the CPU mapping does not pin the Metal heap (vmmap: 2.4 GB
+  IOAccelerator swapped despite a successful 4.09 GB mlock). Post-deploy:
+  server log must show `residency startup: touched N GB`, IOAccelerator
+  swapped near 0, and an archived-wav transcription ~1 s.
 - Crash fix verified by code + compile; real-world confirmation = absence of
   new crash reports in `~/Library/Logs/DiagnosticReports/` after standby
   cycles.

@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
 """Resident Musci-ASR transcription server (local, 127.0.0.1 only).
 
-Model stays loaded and its weight pages are mlock'd, so a dictation after
-hours of idle is the same ~1 s as the one before it. A silence heartbeat is
-not enough: it never runs the decoder, and macOS then pages those weights
-out (30 s first dictation, 2026-11-28 23:16). Managed by LaunchAgent
+Model stays loaded. Its weights live in a private Metal heap, which macOS
+swaps out of IOAccelerator memory across sleep (mlock on the CPU pointer
+does not cover that heap — 2.4 GB swapped, 41 s first dictation on
+2026-11-29). A GPU read of every weight page, at wake and while awake,
+is what keeps the next dictation at ~1 s. Managed by LaunchAgent
 com.roman.musci-server (KeepAlive).
 
   GET  /health      -> {"ok": true, "model": ...}
@@ -18,7 +19,6 @@ Run with: ~/.pi/agent/venvs/asr/bin/python ~/.pi/agent/bin/musci-server.py
 import ctypes
 import io
 import json
-import resource
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -27,8 +27,10 @@ HOST, PORT = "127.0.0.1", 31046
 MODEL_ID = "Musci-research/Musci-ASR-qwen-1019-hf"
 MIN_RETRY_DUR_S = 1.0   # only retry when the user actually dictated
 MIN_RETRY_RMS = 1e-4    # and the audio actually contains sound (not silence)
-PAGE = 16384            # Apple Silicon page size (pagesize)
-TOUCH_S = 20            # fallback residency cadence, only if mlock fails
+PAGE = 16384            # Apple Silicon page size
+WAKE_POLL_S = 2
+TOUCH_S = 30            # GPU read cadence while awake; sleep freezes the process
+DECODE_S = 300          # recapture decoder kernels well before they go cold
 
 import numpy as np  # noqa: E402
 import torch  # noqa: E402
@@ -113,130 +115,104 @@ def transcribe_wav(b: bytes) -> str:
     return text
 
 
-def align_page(ptr: int, nbytes: int, page: int = PAGE) -> tuple[int, int]:
-    """mlock requires a page-aligned address and length."""
-    start = ptr - (ptr % page)
-    end = (ptr + nbytes + page - 1) & ~(page - 1)
-    return start, end - start
+def kern_waketime() -> int:
+    """Seconds of the last full wake. Polled, because this process has no
+    AppKit run loop — NSWorkspaceDidWakeNotification was armed and never
+    delivered (lid opened 17:04, no wake log, dictation at 17:24 paid 41 s)."""
 
+    class timeval(ctypes.Structure):
+        _fields_ = [("tv_sec", ctypes.c_long), ("tv_usec", ctypes.c_int32)]
 
-def pin_weights() -> tuple[int, int]:
-    """Wire every weight page so macOS cannot reclaim it.
-
-    A silence heartbeat does not do this. The feature extractor pads every
-    clip to 30 s, but the encoder then packs only the valid frames and the
-    decoder runs one step on silence vs many on speech — so a 0.98 s silence
-    keep-warm left the decoder pages cold, and the next dictation paid 30 s
-    of page faults (2026-11-28 23:16, 75 s after a fast heartbeat). mlock is
-    the residency mechanism; touching pages is only the fallback.
-    Returns (bytes_locked, bytes_failed)."""
-    try:
-        resource.setrlimit(
-            resource.RLIMIT_MEMLOCK,
-            (resource.RLIM_INFINITY, resource.RLIM_INFINITY),
-        )
-    except (ValueError, OSError) as e:
-        log(f"could not raise RLIMIT_MEMLOCK: {e}")
+    tv = timeval()
+    size = ctypes.c_size_t(ctypes.sizeof(tv))
     libc = ctypes.CDLL("/usr/lib/libSystem.B.dylib", use_errno=True)
-    seen: set[tuple[int, int]] = set()
-    locked = failed = 0
-    tensors = list(_model.parameters()) + list(_model.buffers())
-    for t in tensors:
-        if t.numel() == 0 or t.device.type != "mps":
-            continue
-        st = t.untyped_storage()
-        ptr, n = st.data_ptr(), st.nbytes()
-        if not ptr or (ptr, n) in seen:
-            continue
-        seen.add((ptr, n))
-        start, size = align_page(ptr, n)
-        rc = libc.mlock(ctypes.c_void_p(start), ctypes.c_size_t(size))
-        if rc == 0:
-            locked += size
-        else:
-            failed += size
-            log(f"mlock failed errno={ctypes.get_errno()} after {locked/1e9:.2f} GB")
-            break
-    return locked, failed
+    if libc.sysctlbyname(b"kern.waketime", ctypes.byref(tv), ctypes.byref(size), None, 0) != 0:
+        raise OSError(ctypes.get_errno(), "sysctl kern.waketime")
+    return int(tv.tv_sec)
 
 
 _NOISE = np.random.default_rng(0).normal(0, 0.01, 32000).astype(np.float32)
 
 
-def exercise_decode(reason: str) -> None:
-    """One real generation with forced decode steps.
+def touch_weight_pages() -> int:
+    """GPU-read one element per page of every weight.
 
-    Startup and wake only. Compiles the decoder kernels (silence exits at
-    the first token, so it never did) and, after a GPU reset on standby,
-    pays the revalidation cost before the user dictates."""
-    t0 = time.time()
-    with _lock:
-        inputs = _proc.apply_transcription_request(
-            audio=[_NOISE], sampling_rate=16000
-        ).to("mps", torch.float16)
-        with torch.no_grad():
-            _model.generate(
-                **inputs, max_new_tokens=16, min_new_tokens=8, do_sample=False
-            )
-    log(f"decode-exercise ({reason}) in {time.time()-t0:.2f}s")
-
-
-def touch_weight_pages() -> None:
-    """Read one element per page of every weight. Fallback when mlock fails."""
-    stride = PAGE // 2  # fp16
+    The weights sit in a private Metal heap (IOAccelerator), not in a
+    malloc region. mlock on storage().data_ptr() locked 4.09 GB and the
+    heap still swapped 2.4 GB (vmmap, 2026-11-29). Only a GPU read of the
+    tensors marks those pages active. Returns bytes sampled."""
     with torch.no_grad():
         pieces = []
+        sampled = 0
         for t in list(_model.parameters()) + list(_model.buffers()):
             if t.numel() == 0 or t.device.type != "mps" or not t.is_floating_point():
                 continue
-            pieces.append(t.detach().view(-1)[::stride].float())
+            stride = max(PAGE // t.element_size(), 1)
+            pieces.append(t.detach().view(-1)[::stride].to(torch.float16))
+            sampled += t.untyped_storage().nbytes()
         if pieces:
             torch.cat(pieces).sum()
             torch.mps.synchronize()
+        return sampled
 
 
-def page_touch_loop():
-    while True:
-        time.sleep(TOUCH_S)
-        if not _lock.acquire(blocking=False):
-            continue  # a dictation is in flight; it touches the pages itself
-        try:
-            t0 = time.time()
-            touch_weight_pages()
-            log(f"page-touch in {time.time()-t0:.2f}s")
-        except Exception as e:  # noqa: BLE001
-            log(f"page-touch failed: {type(e).__name__}: {e}")
-        finally:
-            _lock.release()
+def _decode_exercise_locked() -> None:
+    inputs = _proc.apply_transcription_request(
+        audio=[_NOISE], sampling_rate=16000
+    ).to("mps", torch.float16)
+    with torch.no_grad():
+        _model.generate(
+            **inputs, max_new_tokens=16, min_new_tokens=8, do_sample=False
+        )
 
 
-_obs_holder = []  # keeps the wake observer alive (see wake_watcher)
-
-
-def wake_watcher():
-    """After standby the GPU context is reset even if weights stayed wired.
-    Run a real decode at wake so that cost is paid before the user dictates."""
+def maintain_residency(reason: str, decode: bool) -> bool:
+    """Caller must NOT hold _lock. False if skipped or failed, so the
+    caller retries instead of treating the pages as warm."""
+    if not _lock.acquire(blocking=False):
+        log(f"residency {reason} skipped — dictation in flight")
+        return False
     try:
-        from Foundation import NSObject
-        from AppKit import NSWorkspace, NSWorkspaceDidWakeNotification
-
-        class WakeObserver(NSObject):
-            def didWake_(self, _note):
-                def _go():
-                    try:
-                        exercise_decode("wake")
-                    except Exception as e:  # noqa: BLE001
-                        log(f"wake warmup failed: {type(e).__name__}: {e}")
-                threading.Thread(target=_go, daemon=True).start()
-
-        obs = WakeObserver.new()
-        _obs_holder.append(obs)  # belt & braces: never let the observer be collected
-        center = NSWorkspace.sharedWorkspace().notificationCenter()
-        center.addObserver_selector_name_object_(
-            obs, "didWake:", NSWorkspaceDidWakeNotification, None)
-        log("wake watcher armed")
+        t0 = time.time()
+        nbytes = touch_weight_pages()
+        if decode:
+            _decode_exercise_locked()
+        log(f"residency {reason}: touched {nbytes/1e9:.2f} GB"
+            f"{' + decode' if decode else ''} in {time.time()-t0:.2f}s")
+        return True
     except Exception as e:  # noqa: BLE001
-        log(f"wake watcher unavailable: {type(e).__name__}: {e}")
+        log(f"residency {reason} failed: {type(e).__name__}: {e}")
+        return False
+    finally:
+        _lock.release()
+
+
+def residency_loop():
+    """While awake, re-read the weight pages often enough that the VM does
+    not swap the Metal heap. Across sleep the process is frozen, so the
+    first poll after wake (kern.waketime changed) pays the swap-in then,
+    not on the user's first sentence."""
+    last_wake = kern_waketime()
+    last_touch = time.monotonic()
+    last_decode = time.monotonic()
+    log(f"residency loop armed (wake={last_wake}, touch every {TOUCH_S}s)")
+    while True:
+        time.sleep(WAKE_POLL_S)
+        try:
+            wake = kern_waketime()
+            woke = wake != last_wake
+            now = time.monotonic()
+            need_touch = woke or now - last_touch >= TOUCH_S
+            need_decode = woke or now - last_decode >= DECODE_S
+            if not need_touch and not need_decode:
+                continue
+            if maintain_residency("wake" if woke else "heartbeat", decode=need_decode):
+                last_wake = wake
+                last_touch = time.monotonic()
+                if need_decode:
+                    last_decode = time.monotonic()
+        except Exception as e:  # noqa: BLE001
+            log(f"residency loop: {type(e).__name__}: {e}")
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -286,16 +262,9 @@ class Handler(BaseHTTPRequestHandler):
 
 
 if __name__ == "__main__":
-    locked, failed = pin_weights()
-    if failed:
-        log(f"pinned {locked/1e9:.2f} GB, {failed/1e9:.2f} GB failed — page-touch fallback")
-        threading.Thread(target=page_touch_loop, daemon=True).start()
-    else:
-        log(f"pinned {locked/1e9:.2f} GB of weights (mlock)")
-
-    # Compile the decoder path now. Silence never does — it exits at token 1,
-    # which is why the first real dictation after a silence-only warmup took 30 s.
-    exercise_decode("startup")
-
-    threading.Thread(target=wake_watcher, daemon=True).start()
+    # Fault the Metal heap back in and compile the decoder before serving.
+    # A silence generate does neither (exits at token 1, and never reads
+    # most of the private heap).
+    maintain_residency("startup", decode=True)
+    threading.Thread(target=residency_loop, daemon=True).start()
     ThreadingHTTPServer((HOST, PORT), Handler).serve_forever()
