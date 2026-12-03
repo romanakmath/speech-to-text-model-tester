@@ -68,7 +68,7 @@ IDLE, REC, BUSY = "idle", "recording", "busy"
 
 # live physical-modifier state (updated by the hotkey listener) — used to
 # wait for ⌘⇧ release before typing, else every letter comes out SHIFTED
-MODS = {"cmd": False, "shift": False}
+MODS = {"cmd": False, "shift": False, "opt": False}
 
 
 def _wait_mods_released(timeout: float = 10.0) -> None:
@@ -207,14 +207,18 @@ class DictateApp(rumps.App):
         self._overlay = None
         self._ovq = queue.Queue()  # overlay ops from any thread -> main thread
         self._mic = "?"  # cached default input name (mic poller)
+        self._standby_item = rumps.MenuItem("Standby: OFF")
 
         self.menu = [
             rumps.MenuItem("Start / Stop dictation"),
             rumps.MenuItem("Cancel recording"),
             None,
+            self._standby_item,
             rumps.MenuItem("Check server"),
             rumps.MenuItem("Quit"),
         ]
+
+        threading.Thread(target=self._sync_standby_menu, daemon=True).start()
 
         threading.Thread(target=self._run_event_tap, daemon=True).start()
         log(f"global hotkey registered: {HOTKEY}")
@@ -251,6 +255,8 @@ class DictateApp(rumps.App):
                 op, text, rgb = self._ovq.get_nowait()
                 if op == "title":
                     self.title = text
+                elif op == "standby-item":
+                    self._standby_item.title = text
                 elif op == "show":
                     self._overlay_show(text, rgb)
                 else:
@@ -370,7 +376,7 @@ class DictateApp(rumps.App):
                                 CFRunLoopAddSource, CFRunLoopRun,
                                 CGEventGetIntegerValueField, kCGKeyboardEventKeycode,
                                 CGEventGetFlags, kCGEventFlagMaskCommand,
-                                kCGEventFlagMaskShift)
+                                kCGEventFlagMaskShift, kCGEventFlagMaskAlternate)
             from Foundation import kCFRunLoopCommonModes
         except Exception as e:
             log(f"Quartz tap import failed: {e}")
@@ -386,6 +392,7 @@ class DictateApp(rumps.App):
             flags = CGEventGetFlags(event)
             MODS["cmd"] = bool(flags & kCGEventFlagMaskCommand)
             MODS["shift"] = bool(flags & kCGEventFlagMaskShift)
+            MODS["opt"] = bool(flags & kCGEventFlagMaskAlternate)
             if etype == kCGEventKeyDown:
                 code = CGEventGetIntegerValueField(event, kCGKeyboardEventKeycode)
                 if code == 2 and MODS["cmd"] and MODS["shift"]:  # keycode 2 = D (9 is V!)
@@ -394,6 +401,9 @@ class DictateApp(rumps.App):
                     except Exception as e:
                         log(f"toggle failed: {type(e).__name__}: {e}")
                     return None  # swallow — apps never see ⌘⇧D
+                if code == 2 and MODS["cmd"] and MODS["opt"]:  # ⌘⌥D — standby toggle
+                    threading.Thread(target=self.toggle_standby, daemon=True).start()
+                    return None  # swallow — also takes over the macOS dock shortcut
             return event
 
         tap = CGEventTapCreate(kCGSessionEventTap, kCGHeadInsertEventTap,
@@ -471,6 +481,45 @@ class DictateApp(rumps.App):
     @rumps.clicked("Start / Stop dictation")
     def toggle_menu(self, _):
         self.toggle()
+
+    @rumps.clicked("Standby: OFF", "Standby: ON")
+    def toggle_standby_menu(self, _):
+        # HTTP in a thread; the menu callback runs on the main thread and the
+        # ON branch blocks ~10 s while the model loads.
+        threading.Thread(target=self.toggle_standby, daemon=True).start()
+
+    def _sync_standby_menu(self):
+        try:
+            with urllib.request.urlopen("http://127.0.0.1:31046/standby", timeout=2) as r:
+                on = json.loads(r.read().decode()).get("standby", False)
+            self._ov("standby-item", "Standby: ON" if on else "Standby: OFF")
+        except Exception:
+            self._ov("standby-item", "Standby: ?")
+
+    def toggle_standby(self):
+        """⌘⌥D / menu: weights stay resident (ON) vs release after 90 s idle."""
+        try:
+            with urllib.request.urlopen("http://127.0.0.1:31046/standby", timeout=2) as r:
+                cur = bool(json.loads(r.read().decode()).get("standby", False))
+        except Exception:
+            notify("musci-server unreachable", "standby not toggled")
+            return
+        new = not cur
+        req = urllib.request.Request(
+            "http://127.0.0.1:31046/standby",
+            data=json.dumps({"standby": new}).encode(),
+            headers={"Content-Type": "application/json"}, method="POST")
+        try:
+            with urllib.request.urlopen(req, timeout=120):
+                pass
+        except Exception as e:
+            notify("standby toggle failed", f"{type(e).__name__}: {str(e)[:60]}")
+            return
+        self._ov("standby-item", "Standby: ON" if new else "Standby: OFF")
+        if new:
+            notify("Standby ON", "weights stay in memory — dictation always instant")
+        else:
+            notify("Standby OFF", "weights release after ~90 s idle")
 
     @rumps.clicked("Cancel recording")
     def cancel(self, _=None):

@@ -140,3 +140,23 @@ tail -f ~/.pi/agent/logs/dictate-menubar.log
 # deploy from repo
 cd speech-to-text-model-tester && ./bin/deploy.sh
 ```
+
+## Standby mode (⌘⌥D)
+
+Memory vs latency is a real trade-off: the weights are ~4 GB of private
+Metal memory plus ~0.5 GB allocator pages, and torch cannot return the
+allocator pages while staying alive in one process. The default is
+memory-saving: the model loads in a child process on the first request of
+a burst (~10 s), and exits 90 s after the last sentence (idle = 17 MB).
+
+**Standby ON** (⌘⌥D, or the menu item): the weights stay resident — every
+dictation is ~1 s, at the cost of ~6 GB held all day. The flag persists in
+`~/.pi/agent/musci-standby` across restarts; the server loads the model at
+startup when it is on. The menu item mirrors the state (synced from
+`GET /standby`, updated through the main-thread pump like every other
+AppKit mutation).
+
+Both combos are swallowed by the event tap, so ⌘⌥D no longer reaches
+macOS — the Dock hide/show shortcut is taken over by design.
+
+Server API: `GET /standby`, `POST /standby {"standby": true|false}`.

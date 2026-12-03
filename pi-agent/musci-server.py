@@ -35,6 +35,23 @@ IDLE_RELEASE_S = 90
 RELEASE_POLL_S = 5
 MIN_RETRY_DUR_S = 1.0
 MIN_RETRY_RMS = 1e-4
+STANDBY_FILE = os.path.expanduser("~/.pi/agent/musci-standby")
+
+
+def standby_enabled() -> bool:
+    """Persisted so the mode survives server/launchd restarts."""
+    try:
+        with open(STANDBY_FILE) as f:
+            return f.read().strip() == "on"
+    except OSError:
+        return False
+
+
+def set_standby(on: bool) -> None:
+    tmp = STANDBY_FILE + ".tmp"
+    with open(tmp, "w") as f:
+        f.write("on" if on else "off")
+    os.replace(tmp, STANDBY_FILE)
 
 
 def log(msg):
@@ -205,6 +222,8 @@ def release_worker() -> None:
 def idle_releaser() -> None:
     while True:
         time.sleep(RELEASE_POLL_S)
+        if standby_enabled():
+            continue  # standby ON: weights stay resident by design
         if not _worker_alive() or time.monotonic() - _last_use < IDLE_RELEASE_S:
             continue
         if not _lock.acquire(blocking=False):
@@ -243,17 +262,34 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
 
     def do_GET(self):
-        if self.path.split("?")[0] == "/health":
+        path = self.path.split("?")[0]
+        if path == "/health":
             self._send(200, {
                 "ok": True,
                 "loaded": _worker_alive(),
+                "standby": standby_enabled(),
                 "model": MODEL_ID,
             })
+        elif path == "/standby":
+            self._send(200, {"standby": standby_enabled()})
         else:
             self._send(404, {"error": "not found"})
 
     def do_POST(self):
-        if self.path.split("?")[0] != "/transcribe":
+        path = self.path.split("?")[0]
+        if path == "/standby":
+            n = int(self.headers.get("Content-Length", "0"))
+            on = bool(json.loads(self.rfile.read(n).decode() or "{}").get("standby"))
+            set_standby(on)
+            if on:
+                with _lock:
+                    ensure_worker()  # load NOW so the next dictation is instant
+                log("standby ON")
+            else:
+                log("standby OFF (worker releases after idle)")
+            self._send(200, {"ok": True, "standby": on})
+            return
+        if path != "/transcribe":
             self._send(404, {"error": "not found"})
             return
         n = int(self.headers.get("Content-Length", "0"))
@@ -288,6 +324,14 @@ if __name__ == "__main__":
             ["sh", "-c", f"kill $(lsof -ti :{WORKER_PORT}) 2>/dev/null || true"],
             check=False,
         )
-        log(f"listening, model not loaded (release after {IDLE_RELEASE_S}s idle)")
+        if standby_enabled():
+            # Standby persists across restarts: load immediately.
+            try:
+                with _lock:
+                    ensure_worker()
+            except Exception as e:  # noqa: BLE001
+                log(f"standby startup load failed: {type(e).__name__}: {e}")
+        log(f"listening, standby {'ON' if standby_enabled() else 'OFF'}, "
+            f"release after {IDLE_RELEASE_S}s idle")
         threading.Thread(target=idle_releaser, daemon=True).start()
         ThreadingHTTPServer((HOST, PORT), Handler).serve_forever()
