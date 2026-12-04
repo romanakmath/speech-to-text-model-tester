@@ -225,6 +225,13 @@ class DictateApp(rumps.App):
 
         threading.Thread(target=self._sync_standby_menu, daemon=True).start()
 
+        # tap liveness/list is shared with the tap thread: create the list
+        # BEFORE the thread starts and only ever mutate it in place —
+        # rebinding it raced __init__ (2026-12-04: __init__'s assignment
+        # landed after the thread's and blanked the tap reference, silently
+        # neutering the watchdog while the tap itself kept working).
+        self._tap_holder = []
+        threading.Thread(target=self._run_tap_probe, daemon=True).start()
         threading.Thread(target=self._run_event_tap, daemon=True).start()
         log(f"global hotkey registered: {HOTKEY}")
         if audio_devices:
@@ -235,12 +242,18 @@ class DictateApp(rumps.App):
         self._timer = rumps.Timer(self._drain_overlay, 0.10)
         self._timer.start()
         # tap watchdog: re-enable the event tap if macOS disabled it (timeout)
-        self._tap_holder = []
         self._watchdog = rumps.Timer(self._tap_watchdog, 5.0)
         self._watchdog.start()
         log(f"overlay pump started, AppKit: {HAS_APPKIT}")
 
     def _tap_watchdog(self, _sender=None):
+        self._tap_tick[0] += 1
+        if self._tap_tick[0] % 720 == 0:  # hourly at the 5 s pump
+            # A tap that registers but routes no events (broken WindowServer
+            # registration, wrong session) is silent otherwise — this line is
+            # the proof it is (or is not) seeing real key activity.
+            log(f"tap: {TAP_STATS['events']} key events seen in the last hour")
+            TAP_STATS["events"] = 0
         if not self._tap_holder:
             return
         tap = self._tap_holder[0]
@@ -250,13 +263,6 @@ class DictateApp(rumps.App):
                 log("tap watchdog: macOS had disabled the tap — re-enabled")
         except Exception:
             pass
-        self._tap_tick[0] += 1
-        if self._tap_tick[0] % 720 == 0:  # hourly at the 5 s pump
-            # A tap that registers but routes no events (broken WindowServer
-            # registration, wrong session) is silent otherwise — this line is
-            # the proof it is (or is not) seeing real key activity.
-            log(f"tap: {TAP_STATS['events']} key events seen in the last hour")
-            TAP_STATS["events"] = 0
 
     # ---------------- visual overlay (main thread only) ----------------
 
@@ -413,6 +419,27 @@ class DictateApp(rumps.App):
 
     # ---------------- core toggle ----------------
 
+    def _run_tap_probe(self):
+        """Thread-based tap liveness probe. Deliberately NOT a rumps.Timer:
+        the hourly timer-based stats line never appeared, so timers are part
+        of the suspicion — a daemon thread cannot lie the same way. Logs the
+        event counter delta (any keystroke anywhere counts), the holder and
+        the enabled flag. This is what decides 'routing dead' vs 'callback
+        broken' without touching the UI."""
+        last = 0
+        while True:
+            time.sleep(120)
+            n = TAP_STATS["events"]
+            holder = len(self._tap_holder) if getattr(self, "_tap_holder", None) else 0
+            enabled = "?"
+            try:
+                if CGEventTapIsEnabled and holder:
+                    enabled = bool(CGEventTapIsEnabled(self._tap_holder[0]))
+            except Exception as e:
+                enabled = f"err:{type(e).__name__}"
+            log(f"tap probe: events/2min={n - last} total={n} holder={holder} enabled={enabled}")
+            last = n
+
     def _run_event_tap(self):
         """Suppressing CGEventTap: ⌘⇧D triggers dictation AND is swallowed —
         apps never see the combo, so no alert beep and no double-actions
@@ -436,7 +463,6 @@ class DictateApp(rumps.App):
         # CGEventTapCreate rejects the mask. A watchdog timer re-enables the
         # tap instead (see self._tap_watchdog).
         mask = CGEventMaskBit(kCGEventKeyDown) | CGEventMaskBit(kCGEventFlagsChanged)
-        tap_holder = []
 
         def callback(_proxy, etype, event, _refcon):
             try:
@@ -469,8 +495,7 @@ class DictateApp(rumps.App):
             if tap is None:
                 log("event tap create FAILED (accessibility?) — hotkey dead")
                 return None
-            tap_holder.append(tap)
-            self._tap_holder = tap_holder
+            self._tap_holder.append(tap)  # mutate in place — never rebind
             CFRunLoopAddSource(CFRunLoopGetCurrent(),
                                CFMachPortCreateRunLoopSource(None, tap, 0),
                                kCFRunLoopCommonModes)
@@ -487,7 +512,7 @@ class DictateApp(rumps.App):
             except Exception as e:
                 log(f"tap runloop crashed: {type(e).__name__}: {e}")
             log("tap runloop exited — recreating tap in 1s")
-            tap_holder.clear()  # drop the stale CFMachPortRef (invalidates it)
+            self._tap_holder.clear()  # drop the stale CFMachPortRef
             time.sleep(1)
 
     def toggle(self, _=None):
