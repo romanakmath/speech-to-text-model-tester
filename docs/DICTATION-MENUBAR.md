@@ -171,3 +171,61 @@ banner. Rapid double-presses are ignored while a toggle is in flight, and
 the server serializes flag writes under its request lock — a racing pair of
 POSTs used to leave the flag contradicting the last log line (and the idle
 releaser then killed the "ON" worker 90 s later).
+
+## Standby latency: where the time goes (measured 2026-12-04)
+
+The model is not the bottleneck. For a 1.9 s utterance ("All right, let's
+try it out.", 13 tokens), on a hot GPU: features ~15 ms, encoder ~35 ms,
+decode ~17 ms/token → **~0.32 s total**. Everything else in a dictation
+cycle is plumbing, and two things were found to be eating it.
+
+### 1. Resident ≠ resident: GPU pages get evicted anyway
+
+"Standby ON" kept the worker process alive, but after **~6 minutes idle**
+`vmmap` showed **1.8 GB of the 4.3 GB IOAccelerator heap swapped out**, and
+the next dictation took **27 s** (then 0.32 s once paged back in). The
+weights live in a private Metal heap; macOS reclaims those pages within
+minutes regardless of process residency. Only a GPU read marks them active
+(`mlock` pins the CPU mapping only — tried earlier, 2.4 GB still swapped).
+
+Fix: a **residency heartbeat** in the worker — one element per 16 KB page of
+every weight, strided view → fp16 → `sum()` → `synchronize()`. Costs
+~15–130 ms of GPU per beat, runs only while the worker exists (so never in
+the memory-saving regime), and skips whenever a dictation holds the
+inference lock. Result: IOAccelerator `swapped = 0K` across hours of idle.
+
+### 2. The GPU itself sleeps within seconds
+
+With pages resident, a dictation still cost **0.8–1.4 s** after a pause.
+Isolated with a trivial 2048² matmul (2.5 ms hot): the **first dispatch
+after any ≥2 s pause costs 50–75 ms** — a fixed GPU wake-up, independent of
+model size, paid again across the ~100 dispatches of a real generate.
+Decay curve on the real model: ~14 s after the last GPU work → 0.32 s;
+~20 s after → 0.8–1.1 s.
+
+Fix: beat every **5 s** (30 s and 10 s both left cold windows). Measured
+across 15–120 s idle gaps: **mean 0.51 s, max 0.70 s** (vs 0.8–1.4 s).
+The residual ~0.2 s over hot is GPU power-state physics; a tighter beat
+has diminishing returns and costs battery.
+
+### 3. Client: a blind 0.35 s sleep after `rec` stops
+
+sox finalizes its WAV header on SIGTERM in **20–65 ms** (measured with the
+real binary); the client then slept a fixed 0.35 s "to let sox finalize" —
+about a third of the whole post-speech latency, on every dictation, for
+nothing. Now it polls the header (`RIFF` size == file size − 8), capped at
+0.5 s. Log line: `rec finalized in Xs`.
+
+### Options considered, with evidence
+
+| Lever | Gain | Cost / verdict |
+|---|---|---|
+| Residency heartbeat (5 s) | 27 s → 0.5 s after idle | done; ~3 % CPU while standby ON only |
+| Header poll instead of 0.35 s sleep | ~300 ms every dictation | done; zero risk |
+| Streaming prefill (encode while speaking, decode at stop) | 35–150 ms at stop | verified identical text via `inputs_embeds` + `get_audio_features`; encoder is already cheap for short clips — **deferred**, real complexity for a small win |
+| Longer heartbeat interval / none | — | regression: 27 s stalls return |
+| MLX port | — | blocked (audio-encoder drift, `docs/MUSCI-MLX-CONVERSION.md`) |
+| `mlock` | — | pins the wrong mapping (see §1) |
+
+Tight-loop floor is 0.31 s; realistic standby latency is **~0.5 s** server
+side, ~0.1 s of client overhead, plus text delivery.

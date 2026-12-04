@@ -620,7 +620,21 @@ class DictateApp(rumps.App):
             except Exception:
                 pass
             self._rec_err = None
-        time.sleep(0.35)  # let sox finalize the wav header
+        # sox patches the RIFF sizes in place on SIGTERM; wait for the header
+        # to agree with the file size instead of a blind 0.35 s sleep (that
+        # sleep was ~a third of the whole post-speech latency).
+        t0 = time.time()
+        while time.time() - t0 < 0.5:
+            try:
+                with open(self.wav, "rb") as f:
+                    hdr = f.read(44)
+                size = os.path.getsize(self.wav)
+                if len(hdr) == 44 and hdr[:4] == b"RIFF" and int.from_bytes(hdr[4:8], "little") == size - 8:
+                    break
+            except OSError:
+                pass
+            time.sleep(0.01)
+        log(f"rec finalized in {time.time()-t0:.3f}s")
         if self.cancelled:
             self._done()
             return

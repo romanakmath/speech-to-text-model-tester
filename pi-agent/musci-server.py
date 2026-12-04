@@ -77,6 +77,55 @@ def serve_worker() -> None:
 
     threading.Thread(target=die_with_parent, daemon=True).start()
 
+    # --- residency heartbeat -------------------------------------------------
+    # The weights sit in a private Metal heap (IOAccelerator). macOS evicts
+    # those GPU pages within minutes even while the process is "resident":
+    # measured 2026-12-04, after ~6 min idle vmmap showed 1.8 GB swapped and
+    # the next dictation took 27 s, then 0.32 s once paged back in. Only a
+    # GPU read marks the pages active (mlock pins the CPU mapping only —
+    # tried, 2.4 GB still swapped). One element per 16 KB page.
+    #
+    # The interval is set by GPU power-state decay, not by paging: measured
+    # 2026-12-04, the first MPS dispatch after a >=2 s pause costs ~50–75 ms
+    # extra even for a 2.5 ms matmul, and a dictation ~20 s after the last GPU
+    # work costs 0.8–1.1 s vs 0.32 s hot. 30 s and 10 s both left cold windows.
+    PAGE, TOUCH_S = 16384, 5
+    infer_lock = threading.Lock()
+    ready = threading.Event()
+    t_touch = [time.time()]
+    ticks = [0]
+
+    def touch_weight_pages() -> float:
+        t0 = time.perf_counter()
+        with torch.no_grad():
+            pieces = []
+            for t in list(model.parameters()) + list(model.buffers()):
+                if t.numel() == 0 or t.device.type != "mps" or not t.is_floating_point():
+                    continue
+                stride = max(PAGE // t.element_size(), 1)
+                pieces.append(t.detach().view(-1)[::stride].to(torch.float16))
+            if pieces:
+                torch.cat(pieces).sum()
+                torch.mps.synchronize()
+        return time.perf_counter() - t0
+
+    def residency_loop() -> None:
+        ready.wait()
+        while True:
+            time.sleep(1)
+            if time.time() - t_touch[0] < TOUCH_S or infer_lock.locked():
+                continue  # a dictation is in flight — never delay it
+            t_touch[0] = time.time()
+            try:
+                dt = touch_weight_pages()
+                ticks[0] += 1
+                if dt > 0.5 or ticks[0] % 60 == 1:  # ~hourly, or when slow
+                    log(f"residency: touched in {dt*1000:.0f}ms")
+            except Exception as e:  # noqa: BLE001
+                log(f"residency touch failed: {type(e).__name__}: {e}")
+
+    threading.Thread(target=residency_loop, daemon=True).start()
+
     log("loading model…")
     t0 = time.time()
     proc = AutoProcessor.from_pretrained(MODEL_ID)
@@ -150,7 +199,8 @@ def serve_worker() -> None:
             body = self.rfile.read(n)
             try:
                 t0 = time.time()
-                text = transcribe_wav(body)
+                with infer_lock:
+                    text = transcribe_wav(body)
                 log(f"transcribed {len(body)} bytes in {time.time()-t0:.2f}s -> {len(text)} chars")
                 self._send(200, {"text": text})
             except Exception as e:  # noqa: BLE001
@@ -158,6 +208,9 @@ def serve_worker() -> None:
                 self._send(500, {"error": f"{type(e).__name__}: {e}"})
 
     log(f"worker listening on {WORKER_PORT}")
+    t_touch[0] = time.time()
+    log(f"residency: initial touch in {touch_weight_pages()*1000:.0f}ms")
+    ready.set()
     ThreadingHTTPServer.allow_reuse_address = True
     ThreadingHTTPServer((HOST, WORKER_PORT), Worker).serve_forever()
 
