@@ -280,13 +280,16 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/standby":
             n = int(self.headers.get("Content-Length", "0"))
             on = bool(json.loads(self.rfile.read(n).decode() or "{}").get("standby"))
-            set_standby(on)
-            if on:
-                with _lock:
+            # Serialize flag write + load under the same lock the releaser
+            # uses: two racing POSTs (rapid double-press) previously
+            # interleaved and left the flag contradicting the last log line
+            # (2026-12-04: log said ON, flag was off, releaser killed the
+            # worker 90 s later).
+            with _lock:
+                set_standby(on)
+                if on:
                     ensure_worker()  # load NOW so the next dictation is instant
-                log("standby ON")
-            else:
-                log("standby OFF (worker releases after idle)")
+            log("standby ON" if on else "standby OFF (worker releases after idle)")
             self._send(200, {"ok": True, "standby": on})
             return
         if path != "/transcribe":

@@ -208,6 +208,9 @@ class DictateApp(rumps.App):
         self._ovq = queue.Queue()  # overlay ops from any thread -> main thread
         self._mic = "?"  # cached default input name (mic poller)
         self._standby_item = rumps.MenuItem("Standby: OFF")
+        self._blink = None          # standby blink state — main-thread pump only
+        self._standby_busy = False  # one standby toggle in flight
+        self._standby_overlay_mine = False
 
         self.menu = [
             rumps.MenuItem("Start / Stop dictation"),
@@ -255,14 +258,45 @@ class DictateApp(rumps.App):
                 op, text, rgb = self._ovq.get_nowait()
                 if op == "title":
                     self.title = text
+                    self._blink = None  # dictation owns the title now
                 elif op == "standby-item":
                     self._standby_item.title = text
+                elif op == "standby-blink":
+                    # blink the title between 🎙 and `text`: ⏳ inquiring
+                    # (30 s — outlasts the ~12 s model load), ⚡/💤 result
+                    # (≥5 s so the state is unmissable).
+                    hold = 30.0 if text == "⏳" else 5.6
+                    self._blink = {"icon": text, "until": time.monotonic() + hold,
+                                   "tick": 0, "phase": True}
+                    self.title = text
+                elif op == "standby-blink-stop":
+                    self._blink = None
+                    self.title = "🎙"
+                    if self._standby_overlay_mine:
+                        self._overlay_hide()
+                        self._standby_overlay_mine = False
+                elif op == "standby-overlay":
+                    self._overlay_show(text, rgb)
+                    self._standby_overlay_mine = True
                 elif op == "show":
                     self._overlay_show(text, rgb)
                 else:
                     self._overlay_hide()
         except queue.Empty:
             pass
+        if self._blink is not None:
+            b = self._blink
+            b["tick"] += 1
+            if b["tick"] % 3 == 0:  # 0.3 s per phase at the 0.10 s pump
+                b["phase"] = not b["phase"]
+                self.title = b["icon"] if b["phase"] else "🎙"
+            if time.monotonic() >= b["until"]:
+                self._blink = None
+                self.title = "🎙"
+                # hide the standby banner, but never a dictation overlay
+                if self._standby_overlay_mine and self.state == IDLE:
+                    self._overlay_hide()
+                    self._standby_overlay_mine = False
 
     def _overlay_show(self, text, rgb):
         if not HAS_APPKIT:
@@ -402,6 +436,7 @@ class DictateApp(rumps.App):
                         log(f"toggle failed: {type(e).__name__}: {e}")
                     return None  # swallow — apps never see ⌘⇧D
                 if code == 2 and MODS["cmd"] and MODS["opt"]:  # ⌘⌥D — standby toggle
+                    log("hotkey pressed: ⌘⌥D standby toggle")
                     threading.Thread(target=self.toggle_standby, daemon=True).start()
                     return None  # swallow — also takes over the macOS dock shortcut
             return event
@@ -497,29 +532,54 @@ class DictateApp(rumps.App):
             self._ov("standby-item", "Standby: ?")
 
     def toggle_standby(self):
-        """⌘⌥D / menu: weights stay resident (ON) vs release after 90 s idle."""
+        """⌘⌥D / menu: weights stay resident (ON) vs release after 90 s idle.
+
+        Feedback is visual, not notification-dependent: the title blinks
+        ⏳ while the request runs, then ⚡/💤 for ≥5 s with a center-screen
+        banner — banners from `display notification` can be suppressed by
+        notification settings, the blinking title cannot."""
+        if self._standby_busy:
+            log("standby toggle already in flight — ignored")
+            return  # rapid double-press must not double-toggle (race 2026-12-04)
+        self._standby_busy = True
         try:
-            with urllib.request.urlopen("http://127.0.0.1:31046/standby", timeout=2) as r:
-                cur = bool(json.loads(r.read().decode()).get("standby", False))
-        except Exception:
-            notify("musci-server unreachable", "standby not toggled")
-            return
-        new = not cur
-        req = urllib.request.Request(
-            "http://127.0.0.1:31046/standby",
-            data=json.dumps({"standby": new}).encode(),
-            headers={"Content-Type": "application/json"}, method="POST")
-        try:
-            with urllib.request.urlopen(req, timeout=120):
-                pass
-        except Exception as e:
-            notify("standby toggle failed", f"{type(e).__name__}: {str(e)[:60]}")
-            return
-        self._ov("standby-item", "Standby: ON" if new else "Standby: OFF")
-        if new:
-            notify("Standby ON", "weights stay in memory — dictation always instant")
-        else:
-            notify("Standby OFF", "weights release after ~90 s idle")
+            self._ov("standby-blink", "⏳")
+            self._ov("standby-overlay", "standby…", (0.15, 0.40, 0.85))
+            try:
+                with urllib.request.urlopen("http://127.0.0.1:31046/standby", timeout=2) as r:
+                    cur = bool(json.loads(r.read().decode()).get("standby", False))
+            except Exception:
+                self._ov("standby-blink-stop")
+                notify("musci-server unreachable", "standby not toggled")
+                return
+            new = not cur
+            req = urllib.request.Request(
+                "http://127.0.0.1:31046/standby",
+                data=json.dumps({"standby": new}).encode(),
+                headers={"Content-Type": "application/json"}, method="POST")
+            try:
+                # ON blocks ~10–12 s while the model loads; ⏳ keeps blinking
+                with urllib.request.urlopen(req, timeout=120):
+                    pass
+            except Exception as e:
+                self._ov("standby-blink-stop")
+                notify("standby toggle failed", f"{type(e).__name__}: {str(e)[:60]}")
+                return
+            self._ov("standby-item", "Standby: ON" if new else "Standby: OFF")
+            # re-arm the blink with the real icon — ≥5 s of result feedback
+            self._ov("standby-blink", "⚡" if new else "💤")
+            if new:
+                self._ov("standby-overlay",
+                         "⚡ STANDBY ON — weights stay in memory", (0.05, 0.55, 0.15))
+            else:
+                self._ov("standby-overlay",
+                         "💤 STANDBY OFF — releases when idle", (0.15, 0.40, 0.85))
+            if new:
+                notify("Standby ON", "weights stay in memory — dictation always instant")
+            else:
+                notify("Standby OFF", "weights release after ~90 s idle")
+        finally:
+            self._standby_busy = False
 
     @rumps.clicked("Cancel recording")
     def cancel(self, _=None):

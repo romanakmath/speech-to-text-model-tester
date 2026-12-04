@@ -160,3 +160,14 @@ Both combos are swallowed by the event tap, so ⌘⌥D no longer reaches
 macOS — the Dock hide/show shortcut is taken over by design.
 
 Server API: `GET /standby`, `POST /standby {"standby": true|false}`.
+
+## Standby feedback (fixed 2026-12-04)
+
+`display notification` banners can be suppressed by notification settings —
+the ON/OFF toggles fired all day while the user saw nothing. Feedback is now
+visual and cannot be suppressed: the menubar title blinks ⏳ while the
+request runs (model load ~12 s), then ⚡/💤 for ≥5 s with a center-screen
+banner. Rapid double-presses are ignored while a toggle is in flight, and
+the server serializes flag writes under its request lock — a racing pair of
+POSTs used to leave the flag contradicting the last log line (and the idle
+releaser then killed the "ON" worker 90 s later).
