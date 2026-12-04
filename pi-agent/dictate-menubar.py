@@ -46,9 +46,9 @@ except Exception as _e:
     HAS_APPKIT = False
 
 try:
-    from Quartz import CGEventTapEnable
+    from Quartz import CGEventTapEnable, CGEventTapIsEnabled
 except Exception:
-    CGEventTapEnable = None
+    CGEventTapEnable = CGEventTapIsEnabled = None
 
 MUSCI_URL = "http://127.0.0.1:31046/transcribe"
 HOTKEY = "<cmd>+<shift>+d"
@@ -69,6 +69,7 @@ IDLE, REC, BUSY = "idle", "recording", "busy"
 # live physical-modifier state (updated by the hotkey listener) — used to
 # wait for ⌘⇧ release before typing, else every letter comes out SHIFTED
 MODS = {"cmd": False, "shift": False, "opt": False}
+TAP_STATS = {"events": 0}  # key events seen by the tap — liveness proof
 
 
 def _wait_mods_released(timeout: float = 10.0) -> None:
@@ -211,6 +212,7 @@ class DictateApp(rumps.App):
         self._blink = None          # standby blink state — main-thread pump only
         self._standby_busy = False  # one standby toggle in flight
         self._standby_overlay_mine = False
+        self._tap_tick = [0]
 
         self.menu = [
             rumps.MenuItem("Start / Stop dictation"),
@@ -239,8 +241,22 @@ class DictateApp(rumps.App):
         log(f"overlay pump started, AppKit: {HAS_APPKIT}")
 
     def _tap_watchdog(self, _sender=None):
-        if self._tap_holder and CGEventTapEnable:
-            CGEventTapEnable(self._tap_holder[0], True)  # no-op if already enabled
+        if not self._tap_holder:
+            return
+        tap = self._tap_holder[0]
+        try:
+            if CGEventTapIsEnabled and not CGEventTapIsEnabled(tap):
+                CGEventTapEnable(tap, True)
+                log("tap watchdog: macOS had disabled the tap — re-enabled")
+        except Exception:
+            pass
+        self._tap_tick[0] += 1
+        if self._tap_tick[0] % 720 == 0:  # hourly at the 5 s pump
+            # A tap that registers but routes no events (broken WindowServer
+            # registration, wrong session) is silent otherwise — this line is
+            # the proof it is (or is not) seeing real key activity.
+            log(f"tap: {TAP_STATS['events']} key events seen in the last hour")
+            TAP_STATS["events"] = 0
 
     # ---------------- visual overlay (main thread only) ----------------
 
@@ -423,39 +439,56 @@ class DictateApp(rumps.App):
         tap_holder = []
 
         def callback(_proxy, etype, event, _refcon):
-            flags = CGEventGetFlags(event)
-            MODS["cmd"] = bool(flags & kCGEventFlagMaskCommand)
-            MODS["shift"] = bool(flags & kCGEventFlagMaskShift)
-            MODS["opt"] = bool(flags & kCGEventFlagMaskAlternate)
-            if etype == kCGEventKeyDown:
-                code = CGEventGetIntegerValueField(event, kCGKeyboardEventKeycode)
-                if code == 2 and MODS["cmd"] and MODS["shift"]:  # keycode 2 = D (9 is V!)
-                    try:
-                        self.toggle()
-                    except Exception as e:
-                        log(f"toggle failed: {type(e).__name__}: {e}")
-                    return None  # swallow — apps never see ⌘⇧D
-                if code == 2 and MODS["cmd"] and MODS["opt"]:  # ⌘⌥D — standby toggle
-                    log("hotkey pressed: ⌘⌥D standby toggle")
-                    threading.Thread(target=self.toggle_standby, daemon=True).start()
-                    return None  # swallow — also takes over the macOS dock shortcut
-            return event
+            try:
+                TAP_STATS["events"] += 1
+                flags = CGEventGetFlags(event)
+                MODS["cmd"] = bool(flags & kCGEventFlagMaskCommand)
+                MODS["shift"] = bool(flags & kCGEventFlagMaskShift)
+                MODS["opt"] = bool(flags & kCGEventFlagMaskAlternate)
+                if etype == kCGEventKeyDown:
+                    code = CGEventGetIntegerValueField(event, kCGKeyboardEventKeycode)
+                    if code == 2 and MODS["cmd"] and MODS["shift"]:  # keycode 2 = D (9 is V!)
+                        try:
+                            self.toggle()
+                        except Exception as e:
+                            log(f"toggle failed: {type(e).__name__}: {e}")
+                        return None  # swallow — apps never see ⌘⇧D
+                    if code == 2 and MODS["cmd"] and MODS["opt"]:  # ⌘⌥D — standby
+                        log("hotkey pressed: ⌘⌥D standby toggle")
+                        threading.Thread(target=self.toggle_standby, daemon=True).start()
+                        return None  # swallow — also takes over the dock shortcut
+                return event
+            except Exception as e:
+                # Never let a callback error disable the tap or eat keystrokes.
+                log(f"tap callback error: {type(e).__name__}: {e}")
+                return event
 
-        tap = CGEventTapCreate(kCGSessionEventTap, kCGHeadInsertEventTap,
-                               kCGEventTapOptionDefault, mask, callback, None)
-        if tap is None:
-            log("event tap create FAILED (accessibility?) — hotkey dead")
-            return
-        tap_holder.append(tap)
-        self._tap_holder = tap_holder
-        source = CFMachPortCreateRunLoopSource(None, tap, 0)
-        rl = CFRunLoopGetCurrent()
-        CFRunLoopAddSource(rl, source, kCFRunLoopCommonModes)
-        log("suppressing event tap active")
-        try:
-            CFRunLoopRun()
-        except Exception as e:
-            log(f"runloop died: {type(e).__name__}: {e}")
+        def build_tap():
+            tap = CGEventTapCreate(kCGSessionEventTap, kCGHeadInsertEventTap,
+                                   kCGEventTapOptionDefault, mask, callback, None)
+            if tap is None:
+                log("event tap create FAILED (accessibility?) — hotkey dead")
+                return None
+            tap_holder.append(tap)
+            self._tap_holder = tap_holder
+            CFRunLoopAddSource(CFRunLoopGetCurrent(),
+                               CFMachPortCreateRunLoopSource(None, tap, 0),
+                               kCFRunLoopCommonModes)
+            return tap
+
+        while True:  # self-heal: a clean return from CFRunLoopRun means the
+            # tap is unserviced (no error is raised) — rebuild it.
+            if build_tap() is None:
+                time.sleep(30)  # accessibility may be (re-)granted later
+                continue
+            log("suppressing event tap active")
+            try:
+                CFRunLoopRun()
+            except Exception as e:
+                log(f"tap runloop crashed: {type(e).__name__}: {e}")
+            log("tap runloop exited — recreating tap in 1s")
+            tap_holder.clear()  # drop the stale CFMachPortRef (invalidates it)
+            time.sleep(1)
 
     def toggle(self, _=None):
         log(f"hotkey pressed, state={self.state}")
