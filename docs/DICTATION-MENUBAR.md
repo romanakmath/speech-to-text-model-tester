@@ -149,12 +149,12 @@ allocator pages while staying alive in one process. The default is
 memory-saving: the model loads in a child process on the first request of
 a burst (~10 s), and exits 90 s after the last sentence (idle = 17 MB).
 
-**Standby ON** (⌘⌥D, or the menu item): the weights stay resident — every
-dictation is ~1 s, at the cost of ~6 GB held all day. The flag persists in
-`~/.pi/agent/musci-standby` across restarts; the server loads the model at
-startup when it is on. The menu item mirrors the state (synced from
-`GET /standby`, updated through the main-thread pump like every other
-AppKit mutation).
+**Standby ON** (⌘⌥D, or the menu item): the weights stay resident —
+dictations run ~0.5 s server-side at the cost of ~6 GB held all day. The
+flag persists in `~/.pi/agent/musci-standby` across restarts; the server
+loads the model at startup when it is on. The menu item mirrors the state
+(synced from `GET /standby`, updated through the main-thread pump like
+every other AppKit mutation).
 
 Both combos are swallowed by the event tap, so ⌘⌥D no longer reaches
 macOS — the Dock hide/show shortcut is taken over by design.
@@ -229,3 +229,40 @@ nothing. Now it polls the header (`RIFF` size == file size − 8), capped at
 
 Tight-loop floor is 0.31 s; realistic standby latency is **~0.5 s** server
 side, ~0.1 s of client overhead, plus text delivery.
+
+## Event-tap reliability (the ⌘⌥D outage of 2026-12-04)
+
+The global hotkeys ride one CGEventTap, and it failed invisibly twice in
+one day — worth documenting because both failure modes are silent:
+
+1. **macOS disables taps** (timeout policy) and nothing re-enabled ours.
+   The pre-existing watchdog meant to, but see (2).
+2. **A rebinding race neutered the watchdog**: `__init__` initialized
+   `self._tap_holder = []` *after* starting the tap thread, and
+   `build_tap` rebound the attribute to the thread's own list. When
+   `__init__`'s assignment landed last, the watchdog saw an empty list and
+   `if not self._tap_holder: return` skipped forever — no re-enable, no
+   stats. Meanwhile the tap itself kept routing keys (the probe counted
+   116 keystrokes in 2 min with `holder=0`). Rule: shared mutable state is
+   created before the thread starts and only mutated in place.
+3. **Rapid respawns poison tap routing**: a briefly-deployed broken build
+   made launchd respawn the agent ~15×/23 s; afterwards taps still
+   *created* fine and the run loop serviced them (`sample` confirmed), but
+   the WindowServer routed no events — keydowns fell through to macOS and
+   ⌘⌥D toggled the Dock. A clean restart (kill → settle ≥4 s → start, so
+   stale taps are reaped) fixed routing.
+
+Defenses now in place:
+
+- a **thread-based probe** logs `tap probe: events/2min=N holder=H
+  enabled=E` every 2 min — `events` counts *all* keystrokes, so it
+  distinguishes "routing dead" (0 while typing) from "callback broken"
+  (counts rise, combo does nothing); it deliberately avoids rumps timers,
+  which were part of the suspicion.
+- the **watchdog** checks `CGEventTapIsEnabled` and logs real disable →
+  re-enable transitions, and ticks unconditionally so its hourly
+  `tap: N key events` line proves timer health too.
+- the **run loop self-heals**: a clean return from `CFRunLoopRun()` (an
+  unserviced tap raises nothing) triggers tap recreation.
+- the **callback is exception-proof**: logs and returns the event — it can
+  neither eat keystrokes nor kill the tap.
