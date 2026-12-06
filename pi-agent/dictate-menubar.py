@@ -140,13 +140,37 @@ def _type_text(text: str) -> bool:
     return False
 
 
+def _paste_keystroke_quartz() -> bool:
+    """⌘V via virtual keycode 9 (kVK_ANSI_V), posted at HID level.
+    Virtual keycodes are layout-INDEPENDENT, so this works under any input
+    source. The old osascript `keystroke "v"` is character-based: with the
+    Russian layout active the layout has no 'v' (physical V = 'м'), no real
+    ⌘V reaches the target, yet osascript still exits 0 — paste silently
+    died under non-Latin input sources (2026-12-06)."""
+    try:
+        from Quartz import (CGEventCreateKeyboardEvent, CGEventPost,
+                            CGEventSetFlags, kCGHIDEventTap,
+                            kCGEventFlagMaskCommand)
+        for down in (True, False):
+            ev = CGEventCreateKeyboardEvent(None, 9, down)  # 9 = kVK_ANSI_V
+            CGEventSetFlags(ev, kCGEventFlagMaskCommand)
+            CGEventPost(kCGHIDEventTap, ev)
+        log("deliver method: quartz ⌘V (keycode 9)")
+        return True
+    except Exception as e:
+        log(f"quartz paste failed: {type(e).__name__}: {e}")
+        return False
+
+
 def _paste_keystroke_osascript() -> bool:
+    # `key code 9` (= V), NOT `keystroke "v"` — keycodes are layout-
+    # independent, characters are not (Russian input source broke the paste).
     r = subprocess.run(
         ["osascript", "-e",
-         'tell application "System Events" to keystroke "v" using command down'],
+         'tell application "System Events" to key code 9 using command down'],
         capture_output=True, timeout=5)
     if r.returncode == 0:
-        log("deliver method: osascript ⌘V")
+        log("deliver method: osascript ⌘V (key code 9)")
         return True
     log(f"osascript paste failed ({r.returncode}): {r.stderr.decode()[:120]}")
     return False
@@ -155,9 +179,9 @@ def _paste_keystroke_osascript() -> bool:
 def _paste_keystroke_pynput() -> None:
     c = keyboard.Controller()
     c.press(keyboard.Key.cmd)
-    c.tap("v")
+    c.tap(keyboard.KeyCode.from_vk(9))  # 9 = kVK_ANSI_V, layout-independent
     c.release(keyboard.Key.cmd)
-    log("deliver method: pynput ⌘V")
+    log("deliver method: pynput ⌘V (vk 9)")
 
 
 def deliver_text(text: str) -> str:
@@ -188,7 +212,7 @@ def deliver_text(text: str) -> str:
     subprocess.run(["pbcopy"], input=text.encode(), check=False)
     time.sleep(0.05)
     try:
-        if not _paste_keystroke_osascript():
+        if not (_paste_keystroke_quartz() or _paste_keystroke_osascript()):
             _paste_keystroke_pynput()
         time.sleep(0.6)  # let the target app read the clipboard
     finally:
