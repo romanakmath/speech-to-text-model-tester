@@ -13,8 +13,11 @@ is what actually gives the memory back.
 First request of a burst pays a checkpoint load (~8–11 s). Later sentences
 in the next IDLE_RELEASE_S are ~1 s. Then the child exits.
 
-CORS is open (bound to 127.0.0.1 only) so the pi-web page can reach it
-directly; remote clients (iPhone) fall back to Deepgram instead.
+CORS is open (bound to 127.0.0.1 only) and includes
+`Access-Control-Allow-Private-Network: true` so the pi-web page can reach it
+directly both from localhost and over HTTPS/HTTP2 (e.g. Tailscale Serve in
+VS Code Integrated Browser, where Chromium sends a Private Network Access
+preflight); remote clients (iPhone) fall back to Deepgram instead.
 
 Run with: ~/.pi/agent/venvs/asr/bin/python ~/.pi/agent/bin/musci-server.py
 """
@@ -300,6 +303,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Access-Control-Allow-Origin", "*")
         self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
         self.send_header("Access-Control-Allow-Headers", "*")
+        self.send_header("Access-Control-Allow-Private-Network", "true")
         if extra:
             for k, v in extra.items():
                 self.send_header(k, v)
@@ -311,6 +315,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Access-Control-Allow-Origin", "*")
         self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
         self.send_header("Access-Control-Allow-Headers", "*")
+        self.send_header("Access-Control-Allow-Private-Network", "true")
         self.send_header("Content-Length", "0")
         self.end_headers()
 

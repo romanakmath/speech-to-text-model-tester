@@ -69,6 +69,12 @@ They are deployed to `~/.pi/agent/`, `~/Library/LaunchAgents/` and the pi-web
 `public/` dir — see `bin/deploy.sh` for the exact map. Always `git commit &&
 git push` after operational updates.
 
+`musci-server.py` (bound to `127.0.0.1:31046`) returns
+`Access-Control-Allow-Private-Network: true` alongside open CORS headers so
+Chromium / VS Code Integrated Browser can still reach local Musci dictation
+when `pi-web` is served over HTTPS/HTTP2 (e.g. Tailscale Serve, avoiding
+HTTP/1.1's 6-connection per-origin limit).
+
 ## Setup (once)
 
 ```bash
