@@ -26,8 +26,9 @@ measures the same thing the leaderboards measure.
 Why the *measured vs published* columns differ:
 
 - 202/2620 utterances → 95% CI ≈ ±0.5 pt (subset noise).
-- Scoring normalizer here is Whisper's `EnglishTextNormalizer`; the HF Open ASR
-  Leaderboard uses its own (slightly different) normalizer.
+- Scoring normalizer here is Whisper's `EnglishTextNormalizer`; the
+  [HF Open ASR Leaderboard](https://huggingface.co/spaces/hf-audio/open_asr_leaderboard)
+  uses its own (slightly different) normalizer.
 - Quantized MLX builds (8bit/4bit) can give up a little accuracy vs the bf16
   checkpoints the papers report.
 
@@ -35,6 +36,26 @@ Harder audio (noise, accents, spontaneous speech) is **not** covered by
 `test-clean` — leaderboard averages like [Musci's 4.36%](https://huggingface.co/Musci-research/Musci-ASR-qwen-1019-hf) come from 9 tougher
 datasets (Earnings-22, URGENT24, …). Use `--dataset test-other` for a
 tie-breaker under adverse conditions.
+
+## External leaderboards
+
+The published numbers above cross-check against two public boards. They use
+different test sets and normalizers — compare models *within* one board,
+never across (Parakeet-TDT-0.6B-v2 reads 6.05% on HF, 6.4% on AA):
+
+- [HF Open ASR Leaderboard](https://huggingface.co/spaces/hf-audio/open_asr_leaderboard) —
+  macro-averaged English WER over standard test sets, per-dataset WERs and
+  RTFx speed. Open-weights models carry a 🤗 badge; sorting the license
+  column sinks the API-only rows.
+- [Artificial Analysis Speech-to-Text](https://artificialanalysis.ai/speech-to-text) —
+  WER + speed + $/hr for hosted APIs, with separate non-streaming and
+  streaming tables; scoring is documented in their
+  [methodology](https://artificialanalysis.ai/methodology/speech-to-text). The Nova-3
+  "5.2%" cited above is AA's aggregate.
+
+Not covered here: TTS leaderboards ([AA Speech Arena](https://artificialanalysis.ai/text-to-speech),
+[HF Open TTS Leaderboard](https://huggingface.co/spaces/hf-audio/open_tts_leaderboard)) —
+those rank mouths, not ears; this harness measures ears only.
 
 ## What's in the box
 

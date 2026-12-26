@@ -30,7 +30,9 @@ reports **1.03%** on the *full* test-clean;
 [Parakeet's card](https://huggingface.co/nvidia/parakeet-tdt-0.6b-v2) reports
 ~**1.6–1.7%**. Measured values sit 0.3–0.5 pt above on a 202-utt
 subset — the expected sampling offset (95% CI ≈ ±0.5 pt) plus minor
-normalizer differences. The measurement pipeline is therefore anchored to
+normalizer differences (the
+[HF Open ASR Leaderboard](https://huggingface.co/spaces/hf-audio/open_asr_leaderboard)
+uses its own). The measurement pipeline is therefore anchored to
 published reality.
 
 ## Interpretation
