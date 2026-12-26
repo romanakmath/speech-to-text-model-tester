@@ -13,11 +13,11 @@ with `jiwer` + Whisper's official `EnglishTextNormalizer`.
 
 | Engine (runtime) | **Measured WER (subset)** | Published WER (full set) | Wall time, 202 utts |
 |---|---:|---:|---:|
-| **Musci-ASR-qwen-1019** (PyTorch MPS, fp16) | **1.63%** | 1.03% (test-clean, model card) | 329 s |
+| **Musci-ASR-qwen-1019** (PyTorch MPS, fp16) | **1.63%** | [1.03%](https://huggingface.co/Musci-research/Musci-ASR-qwen-1019-hf) (test-clean, model card) | 329 s |
 | **Qwen3-ASR-1.7B-8bit** (MLX via mlx-audio) | **1.82%** | — | **81 s** |
-| Parakeet-TDT-0.6B-v2 (MLX bf16) | 2.05% | ~1.6–1.7% (test-clean) | 515 s |
+| Parakeet-TDT-0.6B-v2 (MLX bf16) | 2.05% | [~1.6–1.7%](https://huggingface.co/nvidia/parakeet-tdt-0.6b-v2) (test-clean, model card) | 515 s |
 | Voxtral-Mini-4B-Realtime-2602 (MLX 4bit) | 2.51% | — | 1184 s |
-| Deepgram Nova-3 (cloud batch) | 3.11% | 5.2% (AA aggregate, harder mix) | 209 s |
+| Deepgram Nova-3 (cloud batch) | 3.11% | [5.2%](https://artificialanalysis.ai/speech-to-text/non-streaming) (AA aggregate, harder mix) | 209 s |
 
 **Methodology validation:** Musci and Parakeet land within ~0.5 pt of their
 published full-set scores — the expected subset-sampling offset. The pipeline
@@ -32,7 +32,7 @@ Why the *measured vs published* columns differ:
   checkpoints the papers report.
 
 Harder audio (noise, accents, spontaneous speech) is **not** covered by
-`test-clean` — leaderboard averages like Musci's 4.36% come from 9 tougher
+`test-clean` — leaderboard averages like [Musci's 4.36%](https://huggingface.co/Musci-research/Musci-ASR-qwen-1019-hf) come from 9 tougher
 datasets (Earnings-22, URGENT24, …). Use `--dataset test-other` for a
 tie-breaker under adverse conditions.
 
@@ -118,7 +118,7 @@ python -m speechtester.score \
 | id | weights | runtime | notes |
 |---|---|---|---|
 | `qwen3asr-mlx` | `mlx-community/Qwen3-ASR-1.7B-8bit` | MLX | fastest accurate local ear; auto-formats numbers; recovers camelCase |
-| `musci-mps` | `Musci-research/Musci-ASR-qwen-1019-hf` | PyTorch MPS | published 4.36% leaderboard-average (GRPO fine-tune of Qwen3-ASR) |
+| `musci-mps` | `Musci-research/Musci-ASR-qwen-1019-hf` | PyTorch MPS | published [4.36%](https://huggingface.co/Musci-research/Musci-ASR-qwen-1019-hf) leaderboard-average (GRPO fine-tune of Qwen3-ASR) |
 | `parakeet-mlx` | `mlx-community/parakeet-tdt-0.6b-v2` | MLX | NVIDIA TDT, punctuation + caps built in |
 | `voxtral-mlx` | `mlx-community/Voxtral-Mini-4B-Realtime-2602-4bit` | MLX | streaming model, batch benchmark here |
 
