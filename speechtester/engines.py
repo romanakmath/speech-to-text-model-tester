@@ -15,6 +15,7 @@ DEFAULT_MODELS = {
     "parakeet-mlx": "mlx-community/parakeet-tdt-0.6b-v2",
     # PyTorch MPS (transformers) ------------------------------------------
     "musci-mps": "Musci-research/Musci-ASR-qwen-1019-hf",
+    "cohere-mps": "CohereLabs/cohere-transcribe-2.0",
 }
 
 
@@ -71,11 +72,39 @@ def _musci_mps(model_id: str):
     return transcribe
 
 
+def _cohere_mps(model_id: str, language: str | None = None):
+    """Cohere Transcribe 2.0 (2B seq2seq) on PyTorch MPS via transformers.
+
+    Same class as the Qwen3-ASR models (AutoModelForSpeechSeq2Seq), so it runs
+    the way Qwen3-ASR-1.7B does — plain transformers on Apple Silicon, no CUDA
+    kernels. Greedy decoding (the model card's default). `language=None` lets
+    the model detect the language, so every language is measured under
+    identical conditions; pass a code ("en", "de", "fr", ...) to force it.
+    """
+    from transformers import AutoModelForSpeechSeq2Seq, AutoProcessor
+
+    proc = AutoProcessor.from_pretrained(model_id)
+    model = AutoModelForSpeechSeq2Seq.from_pretrained(model_id, device_map="auto").eval()
+
+    def transcribe(path: str) -> str:
+        inputs = proc.apply_transcription_request(path, language=language).to(
+            model.device, model.dtype
+        )
+        out = model.generate(**inputs)
+        text = proc.decode(
+            out, skip_special_tokens=True, audio_chunk_index=inputs["audio_chunk_index"]
+        )[0]
+        return str(text).strip()
+
+    return transcribe
+
+
 _LOADERS = {
     "qwen3asr-mlx": _mlx_audio,
     "voxtral-mlx": _mlx_audio,
     "parakeet-mlx": _parakeet,
     "musci-mps": _musci_mps,
+    "cohere-mps": _cohere_mps,
 }
 
 

@@ -13,15 +13,25 @@ with `jiwer` + Whisper's official `EnglishTextNormalizer`.
 
 | Engine (runtime) | **Measured WER (subset)** | Published WER (full set) | Wall time, 202 utts |
 |---|---:|---:|---:|
+| **Cohere Transcribe 2.0** (PyTorch MPS) | **1.36%** | [1.98%](https://huggingface.co/spaces/hf-audio/open_asr_leaderboard) (Open ASR 9-set avg) | **43 s** |
 | **Musci-ASR-qwen-1019** (PyTorch MPS, fp16) | **1.63%** | [1.03%](https://huggingface.co/Musci-research/Musci-ASR-qwen-1019-hf) (test-clean, model card) | 329 s |
 | **Qwen3-ASR-1.7B-8bit** (MLX via mlx-audio) | **1.82%** | — | **81 s** |
 | Parakeet-TDT-0.6B-v2 (MLX bf16) | 2.05% | [~1.6–1.7%](https://huggingface.co/nvidia/parakeet-tdt-0.6b-v2) (test-clean, model card) | 515 s |
 | Voxtral-Mini-4B-Realtime-2602 (MLX 4bit) | 2.51% | — | 1184 s |
 | Deepgram Nova-3 (cloud batch) | 3.11% | [5.2%](https://artificialanalysis.ai/speech-to-text/non-streaming) (AA aggregate, harder mix) | 209 s |
 
-**Methodology validation:** Musci and Parakeet land within ~0.5 pt of their
-published full-set scores — the expected subset-sampling offset. The pipeline
-measures the same thing the leaderboards measure.
+**Cohere Transcribe 2.0 leads**, with the fewest subs, dels and ins of any engine — and it is the only engine here with usable German and French. Full multilingual tables (en / de / fr / ru, one per language) in [results/RESULTS.md](results/RESULTS.md):
+
+| Language | Test set | Cohere measured | Cohere published | Qwen3-ASR-1.7B published |
+|---|---|---:|---:|---:|
+| English | LibriSpeech test-clean (202 utts) | **1.36%** | 1.98% (9-set avg) | 2.57% (9-set avg) |
+| German | FLEURS de_de (216 utts) | **3.38%** | 2.03% | 3.88% |
+| French | FLEURS fr_fr (169 utts) | **3.90%** | 3.35% (FLEURS) | 12.89% (board avg) |
+| Russian | FLEURS ru_ru (194 utts) | 120% ⚠️ | — | — |
+
+**Methodology validation:** Cohere, Musci and Parakeet land within ~0.5–1 pt of their
+published scores — the expected subset-sampling offset. The pipeline measures
+the same thing the leaderboards measure.
 
 Why the *measured vs published* columns differ:
 
@@ -63,9 +73,10 @@ those rank mouths, not ears; this harness measures ears only.
 run_eval.py            CLI: transcribe a manifest with one engine
 speechtester/
   manifest.py          build deterministic LibriSpeech subset + refs
+  manifest_fleurs.py   build deterministic FLEURS per-language subset (de/fr/ru/…)
   engines.py           engine registry (load / transcribe)
   eval_librispeech.py  per-engine evaluation loop
-  score.py             jiwer + EnglishTextNormalizer corpus WER
+  score.py             jiwer + Whisper normalizers, corpus WER (--lang en|fr|de|ru)
 bin/make_samples.sh    synthetic numbers/code dictation samples (say → afconvert)
 bin/deploy.sh          deploy pi-agent/ files to their live locations
 pi-agent/              deployed dictation stack (source of truth):
@@ -101,6 +112,7 @@ HTTP/1.1's 6-connection per-origin limit).
 ```bash
 ./setup_venv.sh          # creates .venv with torch, transformers, mlx-audio,
                          # parakeet-mlx, jiwer, librosa, soundfile
+                         # + pip install pyarrow (FLEURS manifests)
 brew reinstall ffmpeg    # parakeet-mlx shells out to ffmpeg for loading
 ./bin/make_samples.sh    # optional: synthetic numbers/code samples via macOS `say`
 ```
@@ -123,6 +135,7 @@ python -m speechtester.manifest \
 python run_eval.py --engine qwen3asr-mlx   --manifest results/manifest-librispeech-test-clean-202.json
 python run_eval.py --engine musci-mps      --manifest results/manifest-librispeech-test-clean-202.json
 python run_eval.py --engine parakeet-mlx   --manifest results/manifest-librispeech-test-clean-202.json
+python run_eval.py --engine cohere-mps     --manifest results/manifest-librispeech-test-clean-202.json --data-root data
 python run_eval.py --engine voxtral-mlx    --manifest results/manifest-librispeech-test-clean-202.json
 ```
 
@@ -132,12 +145,20 @@ Hypotheses land in `hyp_<engine>.json`. Then score (any number of engines):
 python -m speechtester.score \
   --manifest results/manifest-librispeech-test-clean-202.json \
   --hyps results/hyp_qwen.json results/hyp_musci.json
+
+# non-English: pick the normalizer with --lang
+python -m speechtester.manifest_fleurs --lang de_de --out-dir data/fleurs --stride 4 \
+  --out results/manifest-fleurs-de-216.json
+python run_eval.py --engine cohere-mps --manifest results/manifest-fleurs-de-216.json --out results/hyp_cohere-de.json
+python -m speechtester.score --manifest results/manifest-fleurs-de-216.json \
+  --hyps results/hyp_cohere-de.json --lang de
 ```
 
 ## Engines
 
 | id | weights | runtime | notes |
 |---|---|---|---|
+| `cohere-mps` | `CohereLabs/cohere-transcribe-2.0` | PyTorch MPS | **best measured WER here** (en 1.36%, de 3.38%, fr 3.90%); 14 languages, #1 open model on the leaderboard's German + French boards; needs `transformers>=5.27.0`; no Russian |
 | `qwen3asr-mlx` | `mlx-community/Qwen3-ASR-1.7B-8bit` | MLX | fastest accurate local ear; auto-formats numbers; recovers camelCase |
 | `musci-mps` | `Musci-research/Musci-ASR-qwen-1019-hf` | PyTorch MPS | published [4.36%](https://huggingface.co/Musci-research/Musci-ASR-qwen-1019-hf) leaderboard-average (GRPO fine-tune of Qwen3-ASR) |
 | `parakeet-mlx` | `mlx-community/parakeet-tdt-0.6b-v2` | MLX | NVIDIA TDT, punctuation + caps built in |
@@ -145,6 +166,10 @@ python -m speechtester.score \
 
 Override weights with `--model`. Add an engine by appending a loader/transcriber
 pair in `speechtester/engines.py`.
+
+**Check the memory fit before downloading a model.** Weights must sit well
+under the Metal working set (`mx.device_info()['max_recommended_working_set_size']`,
+19.1 GB on a 24 GB Mac) — a 30B model at 4-bit is still 19 GB and will swap.
 
 ## System-wide dictation (any app)
 

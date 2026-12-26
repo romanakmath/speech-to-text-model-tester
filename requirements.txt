@@ -1,8 +1,11 @@
-# Core
-transformers>=5.20
+# Core — transformers >=5.27 is required by Cohere Transcribe 2.0
+# (AutoModelForSpeechSeq2Seq + apply_transcription_request); accelerate for device_map
+transformers[torch,audio]>=5.27.0
+accelerate>=1.0
 jiwer>=3.0
 librosa>=0.10
 soundfile>=0.12
+pyarrow>=15
 
 # Apple Silicon runtimes
 torch>=2.15

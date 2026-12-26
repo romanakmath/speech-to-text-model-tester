@@ -12,9 +12,10 @@ python3 -m venv .venv
 import torch, transformers, jiwer
 print("torch", torch.__version__, "| mps:", torch.backends.mps.is_available())
 print("transformers", transformers.__version__)
-from transformers import Qwen3ASRForConditionalGeneration  # noqa: F401
-from transformers.models.whisper.english_normalizer import EnglishTextNormalizer
-EnglishTextNormalizer({})
-print("scoring + Qwen3-ASR classes: OK")
+from transformers import AutoModelForSpeechSeq2Seq, AutoProcessor  # noqa: F401  (Cohere)
+from transformers import Qwen3ASRForConditionalGeneration  # noqa: F401  (Musci)
+from transformers.models.whisper.english_normalizer import BasicTextNormalizer, EnglishTextNormalizer  # noqa: E501
+EnglishTextNormalizer({}); BasicTextNormalizer({})
+print("scoring + Cohere + Qwen3-ASR classes: OK")
 PY
 echo "venv ready: ./.venv"
