@@ -15,19 +15,23 @@ with `jiwer` + Whisper's official `EnglishTextNormalizer`.
 |---|---:|---:|---:|
 | **Cohere Transcribe 2.0** (PyTorch MPS) | **1.36%** | [1.98%](https://huggingface.co/spaces/hf-audio/open_asr_leaderboard) (Open ASR 9-set avg) | **43 s** |
 | **Musci-ASR-qwen-1019** (PyTorch MPS, fp16) | **1.63%** | [1.03%](https://huggingface.co/Musci-research/Musci-ASR-qwen-1019-hf) (test-clean, model card) | 329 s |
-| **Qwen3-ASR-1.7B-8bit** (MLX via mlx-audio) | **1.82%** | — | **81 s** |
+| **Qwen3-ASR-1.7B-8bit** (MLX via mlx-audio) | **1.82%** | [1.63%](https://huggingface.co/Qwen/Qwen3-ASR-1.7B) (test-clean, model card) | **81 s** |
 | Parakeet-TDT-0.6B-v2 (MLX bf16) | 2.05% | [~1.6–1.7%](https://huggingface.co/nvidia/parakeet-tdt-0.6b-v2) (test-clean, model card) | 515 s |
 | Voxtral-Mini-4B-Realtime-2602 (MLX 4bit) | 2.51% | — | 1184 s |
 | Deepgram Nova-3 (cloud batch) | 3.11% | [5.2%](https://artificialanalysis.ai/speech-to-text/non-streaming) (AA aggregate, harder mix) | 209 s |
 
-**Cohere Transcribe 2.0 leads**, with the fewest subs, dels and ins of any engine — and it is the only engine here with usable German and French. Full multilingual tables (en / de / fr / ru, one per language) in [results/RESULTS.md](results/RESULTS.md):
+**Cohere Transcribe 2.0 leads on EN / DE / FR**, with the fewest subs, dels and ins of any engine on English — **but it does not support Russian** (120.6% OOD failure). **Qwen3-ASR-1.7B-8bit covers all four languages locally** (2.3 GB on disk, 194/194 Cyrillic on Russian) and trails Cohere by 0.44–0.78 pt on EN / DE / FR.
 
-| Language | Test set | Cohere measured | Cohere published | Qwen3-ASR-1.7B published |
-|---|---|---:|---:|---:|
-| English | LibriSpeech test-clean (202 utts) | **1.36%** | 1.98% (9-set avg) | 2.57% (9-set avg) |
-| German | FLEURS de_de (216 utts) | **3.38%** | 2.03% | 3.88% |
-| French | FLEURS fr_fr (169 utts) | **3.90%** | 3.35% (FLEURS) | 12.89% (board avg) |
-| Russian | FLEURS ru_ru (194 utts) | 120% ⚠️ | — | — |
+### Multilingual measured WER (4 languages)
+
+Same deterministic subsets on Apple M4 Pro (24 GB); English scored with `EnglishTextNormalizer`, DE / FR / RU with `BasicTextNormalizer`. Full per-language tables (subs/del/ins, wall time, published references) in [results/RESULTS.md](results/RESULTS.md):
+
+| Engine (runtime) | English<br>`test-clean` (202 utts) | German<br>FLEURS `de_de` (216) | French<br>FLEURS `fr_fr` (169) | Russian<br>FLEURS `ru_ru` (194) |
+|---|---:|---:|---:|---:|
+| **Cohere Transcribe 2.0** (PyTorch MPS) | **1.36%** | **3.38%** | **3.90%** | 120.6% ⚠️ (unsupported) |
+| **Qwen3-ASR-1.7B-8bit** (MLX via mlx-audio) | 1.82% | 4.16% | 4.34% | **6.58%** |
+| *Published — Cohere (see `RESULTS.md`)* | *[1.98%](https://huggingface.co/spaces/hf-audio/open_asr_leaderboard) (9-set avg)* | *[2.03%](https://huggingface.co/spaces/hf-audio/open_asr_leaderboard)* | *3.35% (FLEURS) / [8.83%](https://huggingface.co/spaces/hf-audio/open_asr_leaderboard) (avg)* | *—* |
+| *Published — Qwen3-ASR-1.7B (see `RESULTS.md`)* | *[1.63%](https://huggingface.co/Qwen/Qwen3-ASR-1.7B) (test-clean) / [2.57%](https://huggingface.co/spaces/hf-audio/open_asr_leaderboard) (9-set avg)* | *[3.88%](https://huggingface.co/spaces/hf-audio/open_asr_leaderboard)* | *[12.89%](https://huggingface.co/spaces/hf-audio/open_asr_leaderboard) (avg)* | *— ([4.90%](https://huggingface.co/Qwen/Qwen3-ASR-1.7B) 12-lang FLEURS avg)* |
 
 **Methodology validation:** Cohere, Musci and Parakeet land within ~0.5–1 pt of their
 published scores — the expected subset-sampling offset. The pipeline measures
@@ -159,7 +163,7 @@ python -m speechtester.score --manifest results/manifest-fleurs-de-216.json \
 | id | weights | runtime | notes |
 |---|---|---|---|
 | `cohere-mps` | `CohereLabs/cohere-transcribe-2.0` | PyTorch MPS | **best measured WER here** (en 1.36%, de 3.38%, fr 3.90%); 14 languages, #1 open model on the leaderboard's German + French boards; needs `transformers>=5.27.0`; no Russian |
-| `qwen3asr-mlx` | `mlx-community/Qwen3-ASR-1.7B-8bit` | MLX | fastest accurate local ear; auto-formats numbers; recovers camelCase |
+| `qwen3asr-mlx` | `mlx-community/Qwen3-ASR-1.7B-8bit` | MLX | **only engine here covering all 4 languages** (en 1.82%, de 4.16%, fr 4.34%, ru 6.58%); auto-formats numbers; recovers camelCase |
 | `musci-mps` | `Musci-research/Musci-ASR-qwen-1019-hf` | PyTorch MPS | published [4.36%](https://huggingface.co/Musci-research/Musci-ASR-qwen-1019-hf) leaderboard-average (GRPO fine-tune of Qwen3-ASR) |
 | `parakeet-mlx` | `mlx-community/parakeet-tdt-0.6b-v2` | MLX | NVIDIA TDT, punctuation + caps built in |
 | `voxtral-mlx` | `mlx-community/Voxtral-Mini-4B-Realtime-2602-4bit` | MLX | streaming model, batch benchmark here |
