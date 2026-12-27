@@ -214,8 +214,9 @@ under the Metal working set (`mx.device_info()['max_recommended_working_set_size
 `pi-agent/dictate-menubar.py` runs as a menu-bar app (LaunchAgent
 `com.roman.dictate-menubar`). **⌘⇧D anywhere** (FSNotes, Mail, browser…)
 toggles recording; on stop the transcript is pasted at the cursor
-(clipboard swap + synthetic ⌘V). Same local Musci engine, audio stays on
-the machine. Visual state cues: floating red **● REC** banner (AppKit,
+(clipboard swap + synthetic ⌘V). Engine: **Cohere Transcribe 2.0** (PyTorch
+MPS) via `pi-agent/musci-server.py` on `127.0.0.1:31046` — since 2026-12-27,
+Musci-ASR before; audio stays on Visual state cues: floating red **● REC** banner (AppKit,
 above all apps/spaces) → orange **⏳ transcribing…** → hidden on paste;
 macOS toasts (Python needs notification permission); start/stop beeps;
 +12 dB capture gain.

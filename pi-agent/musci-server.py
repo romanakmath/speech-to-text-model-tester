@@ -1,17 +1,25 @@
 #!/usr/bin/env python3
-"""On-demand Musci-ASR transcription server (local, 127.0.0.1 only).
+"""On-demand local ASR transcription server (Cohere Transcribe 2.0, 127.0.0.1 only).
 
-The weights are ~4 GB and torch keeps another ~0.5 GB of allocator pages
-after the weights are freed — measured, not theoretical. Dropping Python
-references does not return that memory. So the model lives in a child
-process: the parent is a proxy of a few tens of MB, and exiting the child
-is what actually gives the memory back.
+Engine: CohereLabs/cohere-transcribe-2.0 on PyTorch MPS (Apple GPU) since
+2026-12-27 — the best measured local engine (speech-to-text-model-tester:
+en 1.36 %, de 3.38 %, fr 3.90 % WER). It auto-detects among 14 languages and
+has NO Russian (processor_config.json `prompt_slots.language`). Needs
+transformers >= 5.27 (`cohere_asr_v2`) in the asr venv. File name, LaunchAgent
+label and port are unchanged on purpose, so every client (dictate-menubar ⌘⇧D,
+pi extension, pi-web overlay) keeps working untouched.
+
+The weights are ~4 GB (bf16, 2.15B params) and torch keeps another ~0.5 GB of
+allocator pages after the weights are freed — measured, not theoretical.
+Dropping Python references does not return that memory. So the model lives
+in a child process: the parent is a proxy of a few tens of MB, and exiting
+the child is what actually gives the memory back.
 
   GET  /health      -> {"ok": true, "loaded": false, "model": ...}
   POST /transcribe  (raw 16 kHz mono wav bytes) -> {"text": "..."}
 
-First request of a burst pays a checkpoint load (~8–11 s). Later sentences
-in the next IDLE_RELEASE_S are ~1 s. Then the child exits.
+First request of a burst pays a checkpoint load (~12 s). Hot, a short
+sentence takes ~0.15–0.6 s. Then the child exits after IDLE_RELEASE_S.
 
 CORS is open (bound to 127.0.0.1 only) and includes
 `Access-Control-Allow-Private-Network: true` so the pi-web page can reach it
@@ -33,7 +41,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 HOST, PORT = "127.0.0.1", 31046
 WORKER_PORT = 31047
-MODEL_ID = "Musci-research/Musci-ASR-qwen-1019-hf"
+MODEL_ID = "CohereLabs/cohere-transcribe-2.0"
 IDLE_RELEASE_S = 90
 RELEASE_POLL_S = 5
 MIN_RETRY_DUR_S = 1.0
@@ -69,7 +77,7 @@ def serve_worker() -> None:
     import numpy as np
     import soundfile as sf
     import torch
-    from transformers import AutoProcessor, Qwen3ASRForConditionalGeneration
+    from transformers import AutoModelForSpeechSeq2Seq, AutoProcessor
 
     def die_with_parent() -> None:
         parent = os.getppid()
@@ -131,9 +139,13 @@ def serve_worker() -> None:
 
     log("loading model…")
     t0 = time.time()
+    # bf16 is the checkpoint's dtype (config `dtype`) and what the benchmark
+    # ran (device_map="auto" keeps it) — no reason to deviate from the
+    # measured configuration. Explicit .to("mps") instead of device_map so
+    # the venv does not need accelerate.
     proc = AutoProcessor.from_pretrained(MODEL_ID)
-    model = Qwen3ASRForConditionalGeneration.from_pretrained(
-        MODEL_ID, dtype=torch.float16, attn_implementation="sdpa"
+    model = AutoModelForSpeechSeq2Seq.from_pretrained(
+        MODEL_ID, dtype=torch.bfloat16, attn_implementation="sdpa"
     ).to("mps").eval()
     log(f"model ready in {time.time()-t0:.1f}s")
 
@@ -151,14 +163,16 @@ def serve_worker() -> None:
             return librosa.load(io.BytesIO(b), sr=16000, mono=True)
 
     def transcribe_array(wav) -> str:
-        inputs = proc.apply_transcription_request(
-            audio=[wav], sampling_rate=16000
-        ).to("mps", torch.float16)
+        # language=None -> auto-detect. Audio longer than max_audio_clip_s (35 s)
+        # becomes one batch row per chunk, so generation_config max_length=512
+        # applies per chunk (~35 s of speech is ~130 tokens); decode() stitches
+        # the chunk texts back into one. Greedy decoding (model card default),
+        # transcript_mode "verbatim" ("clean" would drop fillers).
+        inputs = proc.apply_transcription_request(wav, language=None).to("mps", torch.bfloat16)
         with torch.no_grad():
-            out = model.generate(**inputs, max_new_tokens=512, do_sample=False)
-        gen = out[:, inputs["input_ids"].shape[1]:]
-        parsed = proc.decode(gen, return_format="parsed")[0]
-        return parsed["transcription"] if isinstance(parsed, dict) else str(parsed)
+            out = model.generate(**inputs)
+        return proc.decode(out, skip_special_tokens=True,
+                           audio_chunk_index=inputs["audio_chunk_index"])[0]
 
     def transcribe_wav(b: bytes) -> str:
         wav, sr = decode_wav(b)
@@ -166,8 +180,9 @@ def serve_worker() -> None:
         rms = float(np.sqrt((wav.astype(np.float64) ** 2).mean()))
         if text.strip() or len(wav) / sr < MIN_RETRY_DUR_S or rms <= MIN_RETRY_RMS:
             return text
-        # Model edge case: healthy speech, deterministic empty transcript.
-        # ε-dither recovers it (verified on the archived failures).
+        # Qwen3-ASR/Musci edge case: healthy speech, deterministic empty
+        # transcript; ε-dither recovered it (verified on archived failures).
+        # Kept as a cheap guard — only runs on empty text with healthy RMS.
         variants = [
             wav + np.random.default_rng(42).normal(0, 1e-4, len(wav)).astype(np.float32),
             np.concatenate([

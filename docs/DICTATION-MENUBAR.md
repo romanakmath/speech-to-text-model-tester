@@ -1,6 +1,10 @@
 # System-wide dictation (dictate-menubar) — findings & gotchas
 
-`⌘⇧D` in **any** app → record → local Musci ASR → text at cursor.
+`⌘⇧D` in **any** app → record → local ASR → text at cursor.
+Engine since 2026-12-27: **Cohere Transcribe 2.0** (PyTorch MPS, bf16) served by
+`pi-agent/musci-server.py` on `127.0.0.1:31046` — Musci-ASR (Qwen3-ASR
+fine-tune) before. No Russian (14 auto-detected languages). The asr venv
+needs `transformers>=5.27` (`cohere_asr_v2`); it does not need accelerate.
 The whole stack lives in `pi-agent/dictate-menubar.py` (rumps menu-bar app,
 LaunchAgent `com.roman.dictate-menubar`, Python = `~/.pi/agent/venvs/asr`).
 
