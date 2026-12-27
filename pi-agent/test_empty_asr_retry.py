@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Post-deploy verification for the musci-server empty-ASR retry fix.
+"""Post-deploy verification for the dictate-server empty-ASR retry fix.
 
 Archived failed dictations (healthy speech, model returned '') must come
-back with text through the fixed server. Run AFTER restarting musci-server:
+back with text through the fixed server. Run AFTER restarting dictate-server:
 
   ~/.pi/agent/venvs/asr/bin/python test_empty_asr_retry.py
 
@@ -13,7 +13,7 @@ import json
 import sys
 import urllib.request
 
-MUSCI_URL = "http://127.0.0.1:31046/transcribe"
+SERVER_URL = "http://127.0.0.1:31046/transcribe"
 
 
 def main() -> int:
@@ -26,7 +26,7 @@ def main() -> int:
     for path in files:
         with open(path, "rb") as f:
             data = f.read()
-        req = urllib.request.Request(MUSCI_URL, data=data,
+        req = urllib.request.Request(SERVER_URL, data=data,
                                      headers={"Content-Type": "audio/wav"},
                                      method="POST")
         with urllib.request.urlopen(req, timeout=300) as r:

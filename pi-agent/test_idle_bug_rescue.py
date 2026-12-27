@@ -6,7 +6,7 @@ audio level collapses ~10x (rms ~0.002 vs ~0.015 healthy) and the ASR
 correctly returns ''. This harness reproduces that signature offline by
 scaling a known-good recording down to the failure level, then verifies the
 amplify-rescue mitigation recovers the transcript through the live
-musci-server.
+dictate-server.
 
 Usage:  ~/.pi/agent/venvs/asr/bin/python test_idle_bug_rescue.py [good.wav]
 Exit 0 = rescue verified; exit 1 = reproduced but NOT rescued; 2 = no input.
@@ -19,14 +19,14 @@ import urllib.request
 import numpy as np
 import soundfile as sf
 
-MUSCI_URL = "http://127.0.0.1:31046/transcribe"
+SERVER_URL = "http://127.0.0.1:31046/transcribe"
 QUIET_RMS = 0.005   # as in dictate-menubar.py
 GOOD_WAV = sys.argv[1] if len(sys.argv) > 1 else \
     __import__("os").path.expanduser("~/.pi/agent/logs/dictate-last.wav")
 
 
 def post(wav_bytes: bytes) -> str:
-    req = urllib.request.Request(MUSCI_URL, data=wav_bytes,
+    req = urllib.request.Request(SERVER_URL, data=wav_bytes,
                                  headers={"Content-Type": "audio/wav"},
                                  method="POST")
     with urllib.request.urlopen(req, timeout=120) as r:

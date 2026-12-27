@@ -3,13 +3,14 @@
  *
  * Toggle with Meta+D (wired in the webview) or /dictate.
  * Engines:
- *   musci    (default) local Musci-ASR via resident server on 127.0.0.1:31046
- *            (server: ~/.pi/agent/bin/musci-server.py, spawned on demand,
- *             auto-exits after 15 idle minutes)
+ *   local    (default) local ASR (Cohere Transcribe 2.0) through the resident
+ *            dictate-server on 127.0.0.1:31046 (a LaunchAgent keeps it up;
+ *            ~/.pi/agent/bin/dictate-server.py is spawned here if it is not)
  *   deepgram Deepgram Nova-3 streaming (DEEPGRAM_API_KEY from env,
  *            ~/.pi/agent/deepgram.key, or ~/.zshrc)
- * Switch with /dictate-engine <musci|deepgram>; state persists in
- * ~/.pi/agent/dictate-engine.json.
+ * Switch with /dictate-engine <local|deepgram>; state persists in
+ * ~/.pi/agent/dictate-engine.json ("musci", the local engine's name before
+ * 2026-12-27, still counts as "local").
  */
 
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
@@ -19,7 +20,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import type { Readable } from "node:stream";
 
-type Engine = "musci" | "deepgram";
+type Engine = "local" | "deepgram";
 type State = "idle" | "recording" | "stopping";
 
 const DG_URL =
@@ -33,19 +34,20 @@ const DG_URL =
   "&punctuate=true" +
   "&endpointing=300";
 
-const MUSCI_SERVER = "http://127.0.0.1:31046";
-const MUSCI_PYTHON = join(homedir(), ".pi", "agent", "venvs", "asr", "bin", "python");
-const MUSCI_SERVER_SCRIPT = join(homedir(), ".pi", "agent", "bin", "musci-server.py");
+const LOCAL_SERVER = "http://127.0.0.1:31046";
+const LOCAL_PYTHON = join(homedir(), ".pi", "agent", "venvs", "asr", "bin", "python");
+const LOCAL_SERVER_SCRIPT = join(homedir(), ".pi", "agent", "bin", "dictate-server.py");
 const ENGINE_CFG = join(homedir(), ".pi", "agent", "dictate-engine.json");
 
 function loadEngine(): Engine {
   try {
     if (existsSync(ENGINE_CFG)) {
       const j = JSON.parse(readFileSync(ENGINE_CFG, "utf8"));
-      if (j.engine === "musci" || j.engine === "deepgram") return j.engine;
+      if (j.engine === "local" || j.engine === "deepgram") return j.engine;
+      if (j.engine === "musci") return "local";
     }
   } catch {}
-  return "musci";
+  return "local";
 }
 
 function saveEngine(e: Engine): void {
@@ -141,13 +143,13 @@ export default function (pi: ExtensionAPI) {
     cancelled = false;
   };
 
-  // ---- local Musci engine -------------------------------------------------
+  // ---- local engine (dictate-server) -------------------------------------------------
 
   const waitForServer = async (ctx: ExtensionContext, timeoutS: number): Promise<boolean> => {
     const deadline = Date.now() + timeoutS * 1000;
     while (Date.now() < deadline) {
       try {
-        const r = await fetch(`${MUSCI_SERVER}/health`, { signal: AbortSignal.timeout(800) });
+        const r = await fetch(`${LOCAL_SERVER}/health`, { signal: AbortSignal.timeout(800) });
         if (r.ok) return true;
       } catch {}
       await new Promise((res) => setTimeout(res, 700));
@@ -156,19 +158,19 @@ export default function (pi: ExtensionAPI) {
     return false;
   };
 
-  const ensureMusciServer = async (ctx: ExtensionContext): Promise<boolean> => {
+  const ensureLocalServer = async (ctx: ExtensionContext): Promise<boolean> => {
     try {
-      const r = await fetch(`${MUSCI_SERVER}/health`, { signal: AbortSignal.timeout(800) });
+      const r = await fetch(`${LOCAL_SERVER}/health`, { signal: AbortSignal.timeout(800) });
       if (r.ok) return true;
     } catch {}
-    if (!existsSync(MUSCI_PYTHON) || !existsSync(MUSCI_SERVER_SCRIPT)) {
+    if (!existsSync(LOCAL_PYTHON) || !existsSync(LOCAL_SERVER_SCRIPT)) {
       ctx.ui.notify(
-        `Musci server missing (${MUSCI_SERVER_SCRIPT} / ${MUSCI_PYTHON}) — /dictate-engine deepgram as fallback`,
+        `dictate-server missing (${LOCAL_SERVER_SCRIPT} / ${LOCAL_PYTHON}) — /dictate-engine deepgram as fallback`,
         "error",
       );
       return false;
     }
-    const child = spawn(MUSCI_PYTHON, [MUSCI_SERVER_SCRIPT], {
+    const child = spawn(LOCAL_PYTHON, [LOCAL_SERVER_SCRIPT], {
       detached: true,
       stdio: "ignore",
     });
@@ -177,8 +179,8 @@ export default function (pi: ExtensionAPI) {
     return waitForServer(ctx, 60);
   };
 
-  const startMusci = async (ctx: ExtensionContext, myGeneration: number) => {
-    if (!(await ensureMusciServer(ctx))) {
+  const startLocal = async (ctx: ExtensionContext, myGeneration: number) => {
+    if (!(await ensureLocalServer(ctx))) {
       cleanup();
       return;
     }
@@ -190,7 +192,7 @@ export default function (pi: ExtensionAPI) {
     cancelled = false;
     state = "recording";
     wavPath = `/tmp/dictate-${Date.now()}.wav`;
-    ctx.ui.setStatus("dictate", "● listening (local Musci)…");
+    ctx.ui.setStatus("dictate", "● listening (local)…");
     ctx.ui.notify("● listening (local)…  (Meta+D to stop)", "info");
 
     let proc: ChildProcessByStdio<null, Readable, Readable>;
@@ -212,7 +214,7 @@ export default function (pi: ExtensionAPI) {
     });
   };
 
-  const finishMusci = async (myGeneration: number) => {
+  const finishLocal = async (myGeneration: number) => {
     if (myGeneration !== generation || !activeCtx) return;
     activeCtx.ui.setStatus("dictate", "transcribing (local)…");
 
@@ -227,7 +229,7 @@ export default function (pi: ExtensionAPI) {
 
     try {
       const audio = readFileSync(wavPath);
-      const res = await fetch(`${MUSCI_SERVER}/transcribe`, {
+      const res = await fetch(`${LOCAL_SERVER}/transcribe`, {
         method: "POST",
         headers: { "Content-Type": "application/octet-stream" },
         body: audio,
@@ -363,8 +365,8 @@ export default function (pi: ExtensionAPI) {
       return;
     }
     const myGeneration = ++generation;
-    if (engine === "musci") {
-      void startMusci(ctx, myGeneration);
+    if (engine === "local") {
+      void startLocal(ctx, myGeneration);
     } else {
       startDeepgram(ctx, myGeneration);
     }
@@ -375,14 +377,14 @@ export default function (pi: ExtensionAPI) {
     state = "stopping";
     if (activeCtx) activeCtx.ui.setStatus("dictate", "finalizing…");
 
-    if (engine === "musci") {
+    if (engine === "local") {
       const myGeneration = generation;
       if (rec) {
         try {
           rec.kill("SIGTERM");
         } catch {}
       }
-      void finishMusci(myGeneration);
+      void finishLocal(myGeneration);
       return;
     }
 
@@ -433,18 +435,19 @@ export default function (pi: ExtensionAPI) {
   });
 
   pi.registerCommand("dictate-engine", {
-    description: "Show/set dictation engine: musci (local, default) | deepgram",
+    description: "Show/set dictation engine: local (default) | deepgram",
     handler: async (args: string | undefined, ctx) => {
       const parts = (args || "").trim().toLowerCase().split(/\s+/).filter(Boolean);
       const cmd = parts[0] || "";
-      if (cmd === "musci" || cmd === "deepgram") {
-        engine = cmd as Engine;
+      // "musci" (the local engine's name before 2026-12-27) still works
+      if (cmd === "local" || cmd === "musci" || cmd === "deepgram") {
+        engine = cmd === "musci" ? "local" : (cmd as Engine);
         saveEngine(engine);
         ctx.ui.notify(`dictate engine: ${engine}`, "info");
         return;
       }
       ctx.ui.notify(
-        `dictate engine: ${engine}  (usage: /dictate-engine musci|deepgram)`,
+        `dictate engine: ${engine}  (usage: /dictate-engine local|deepgram)`,
         "info",
       );
     },

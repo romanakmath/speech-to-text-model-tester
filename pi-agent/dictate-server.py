@@ -5,9 +5,11 @@ Engine: CohereLabs/cohere-transcribe-2.0 on PyTorch MPS (Apple GPU) since
 2026-12-27 — the best measured local engine (speech-to-text-model-tester:
 en 1.36 %, de 3.38 %, fr 3.90 % WER). It auto-detects among 14 languages and
 has NO Russian (processor_config.json `prompt_slots.language`). Needs
-transformers >= 5.27 (`cohere_asr_v2`) in the asr venv. File name, LaunchAgent
-label and port are unchanged on purpose, so every client (dictate-menubar ⌘⇧D,
-pi extension, pi-web overlay) keeps working untouched.
+transformers >= 5.27 (`cohere_asr_v2`) in the asr venv. Named `dictate-server`
+since 2026-12-27 (was `musci-server`, after the Musci-ASR engine it used to
+serve); LaunchAgent `com.roman.dictate-server`, port 31046. Clients: the
+dictate-menubar ⌘⇧D app, the pi `dictate-webview` extension, the pi-web browser
+overlay (pi-web-improvement).
 
 The weights are ~4 GB (bf16, 2.15B params) and torch keeps another ~0.5 GB of
 allocator pages after the weights are freed — measured, not theoretical.
@@ -27,7 +29,7 @@ directly both from localhost and over HTTPS/HTTP2 (e.g. Tailscale Serve in
 VS Code Integrated Browser, where Chromium sends a Private Network Access
 preflight); remote clients (iPhone) fall back to Deepgram instead.
 
-Run with: ~/.pi/agent/venvs/asr/bin/python ~/.pi/agent/bin/musci-server.py
+Run with: ~/.pi/agent/venvs/asr/bin/python ~/.pi/agent/bin/dictate-server.py
 """
 import json
 import os
@@ -46,7 +48,7 @@ IDLE_RELEASE_S = 90
 RELEASE_POLL_S = 5
 MIN_RETRY_DUR_S = 1.0
 MIN_RETRY_RMS = 1e-4
-STANDBY_FILE = os.path.expanduser("~/.pi/agent/musci-standby")
+STANDBY_FILE = os.path.expanduser("~/.pi/agent/dictate-standby")
 
 
 def standby_enabled() -> bool:
@@ -163,12 +165,15 @@ def serve_worker() -> None:
             return librosa.load(io.BytesIO(b), sr=16000, mono=True)
 
     def transcribe_array(wav) -> str:
-        # language=None -> auto-detect. Audio longer than max_audio_clip_s (35 s)
-        # becomes one batch row per chunk, so generation_config max_length=512
-        # applies per chunk (~35 s of speech is ~130 tokens); decode() stitches
-        # the chunk texts back into one. Greedy decoding (model card default),
-        # transcript_mode "verbatim" ("clean" would drop fillers).
-        inputs = proc.apply_transcription_request(wav, language=None).to("mps", torch.bfloat16)
+        # language=None -> auto-detect. transcript_mode "clean" drops fillers
+        # (uh/um) — dictated text reads better without them ("verbatim" keeps
+        # them). Audio longer than max_audio_clip_s (35 s) becomes one batch row
+        # per chunk, so generation_config max_length=512 applies per chunk (~35 s
+        # of speech is ~130 tokens); decode() stitches the chunk texts back into
+        # one. Greedy decoding (model card default).
+        inputs = proc.apply_transcription_request(
+            wav, language=None, transcript_mode="clean"
+        ).to("mps", torch.bfloat16)
         with torch.no_grad():
             out = model.generate(**inputs)
         return proc.decode(out, skip_special_tokens=True,

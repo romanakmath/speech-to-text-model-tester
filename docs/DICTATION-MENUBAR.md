@@ -1,10 +1,12 @@
 # System-wide dictation (dictate-menubar) — findings & gotchas
 
 `⌘⇧D` in **any** app → record → local ASR → text at cursor.
-Engine since 2026-12-27: **Cohere Transcribe 2.0** (PyTorch MPS, bf16) served by
-`pi-agent/musci-server.py` on `127.0.0.1:31046` — Musci-ASR (Qwen3-ASR
-fine-tune) before. No Russian (14 auto-detected languages). The asr venv
-needs `transformers>=5.27` (`cohere_asr_v2`); it does not need accelerate.
+Engine since 2026-12-27: **Cohere Transcribe 2.0** (PyTorch MPS, bf16, filler
+words removed) served by `pi-agent/dictate-server.py` (LaunchAgent
+`com.roman.dictate-server`) on `127.0.0.1:31046` — Musci-ASR (Qwen3-ASR
+fine-tune) before, hence the old `musci-server` name in older notes. No
+Russian (14 auto-detected languages). The asr venv needs
+`transformers>=5.27` (`cohere_asr_v2`); it does not need accelerate.
 The whole stack lives in `pi-agent/dictate-menubar.py` (rumps menu-bar app,
 LaunchAgent `com.roman.dictate-menubar`, Python = `~/.pi/agent/venvs/asr`).
 
@@ -87,7 +89,7 @@ clipboard-paste path.
   (`/var/folders/…/T/`), not `/tmp` — don't glob `/tmp` for recordings.
 - sox `rec -r 16000` warns "can't set sample rate 16000; using 48000"
   (device rate) but the **output file is still 16 kHz** — sox resamples.
-- musci-server resamples anything non-16k via librosa fallback anyway.
+- dictate-server resamples anything non-16k via librosa fallback anyway.
 - Raw sox capture has **no AGC** (browsers apply AGC — that's why pi-web
   dictation felt more reliable). +12 dB software gain tested then removed
   per preference; normal speaking volume works (rms ≈ 0.04).
@@ -155,7 +157,7 @@ a burst (~10 s), and exits 90 s after the last sentence (idle = 17 MB).
 
 **Standby ON** (⌘⌥D, or the menu item): the weights stay resident —
 dictations run ~0.5 s server-side at the cost of ~6 GB held all day. The
-flag persists in `~/.pi/agent/musci-standby` across restarts; the server
+flag persists in `~/.pi/agent/dictate-standby` across restarts; the server
 loads the model at startup when it is on. The menu item mirrors the state
 (synced from `GET /standby`, updated through the main-thread pump like
 every other AppKit mutation).

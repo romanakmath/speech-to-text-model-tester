@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Global dictation hotkey — Musci local ASR, everywhere on macOS.
+"""Global dictation hotkey — local ASR (Cohere Transcribe 2.0), everywhere on macOS.
 
 ⌘⇧D (Cmd+Shift+D) toggles recording from ANY app. On stop, the transcript is
 pasted at the cursor of the frontmost application (via clipboard swap + ⌘V).
@@ -12,8 +12,8 @@ Permissions (first run):
                      (grant to "Python" in System Settings → Privacy & Security)
   - Input Monitoring -> for the global hotkey listener, same place
 
-Engine: resident musci-server on 127.0.0.1:31046 (LaunchAgent
-com.roman.musci-server). Audio never leaves this machine.
+Engine: resident dictate-server on 127.0.0.1:31046 (LaunchAgent
+com.roman.dictate-server). Audio never leaves this machine.
 """
 import json
 import os
@@ -50,7 +50,7 @@ try:
 except Exception:
     CGEventTapEnable = CGEventTapIsEnabled = None
 
-MUSCI_URL = "http://127.0.0.1:31046/transcribe"
+SERVER_URL = "http://127.0.0.1:31046/transcribe"
 HOTKEY = "<cmd>+<shift>+d"
 REC_BIN = shutil.which("rec") or "/opt/homebrew/bin/rec"  # launchd PATH has no /opt/homebrew/bin
 REC_ERR_LOG = os.path.expanduser("~/.pi/agent/logs/dictate-menubar-rec.err")
@@ -632,7 +632,7 @@ class DictateApp(rumps.App):
                     cur = bool(json.loads(r.read().decode()).get("standby", False))
             except Exception:
                 self._ov("standby-blink-stop")
-                notify("musci-server unreachable", "standby not toggled")
+                notify("dictate-server unreachable", "standby not toggled")
                 return
             new = not cur
             req = urllib.request.Request(
@@ -677,9 +677,9 @@ class DictateApp(rumps.App):
     def check_server(self, _=None):
         try:
             with urllib.request.urlopen("http://127.0.0.1:31046/health", timeout=2) as r:
-                notify("musci-server", r.read().decode()[:80])
+                notify("dictate-server", r.read().decode()[:80])
         except Exception as e:
-            notify("musci-server down", str(e)[:80])
+            notify("dictate-server down", str(e)[:80])
 
     @rumps.clicked("Quit")
     def quit(self, _=None):
@@ -731,7 +731,7 @@ class DictateApp(rumps.App):
             notify("recording failed", (f"{e}"[:60] + " | " + rec_err)[-120:])
             self._done()
             return
-        log(f"posting {len(audio)} bytes to musci-server… [mic: {self._mic}]")
+        log(f"posting {len(audio)} bytes to dictate-server… [mic: {self._mic}]")
         rms = peak = None
         try:
             import numpy as np
@@ -751,7 +751,7 @@ class DictateApp(rumps.App):
         except Exception:
             pass
         try:
-            req = urllib.request.Request(MUSCI_URL, data=audio,
+            req = urllib.request.Request(SERVER_URL, data=audio,
                 headers={"Content-Type": "audio/wav"}, method="POST")
             with urllib.request.urlopen(req, timeout=120) as r:
                 text = json.loads(r.read().decode()).get("text", "").strip()
@@ -761,7 +761,7 @@ class DictateApp(rumps.App):
             return
         log(f"asr returned {len(text)} chars: {text[:100]!r}")
 
-        # Empty-ASR retrying is owned by musci-server (it knows the model's
+        # Empty-ASR retrying is owned by dictate-server (it knows the model's
         # failure mode; one owner for one concern). Verified 2026-11-28: the
         # model returns '' on healthy speech deterministically and eps-dither
         # recovers it server-side. No client-side retry needed.

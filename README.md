@@ -118,10 +118,11 @@ speechtester/
 bin/make_samples.sh    synthetic numbers/code dictation samples (say → afconvert)
 bin/deploy.sh          deploy pi-agent/ files to their live locations
 pi-agent/              deployed dictation stack (source of truth):
-  musci-server.py        resident local ASR server (LaunchAgent, keep-warm)
-  dictate-webview.ts     pi extension: Meta+D → musci/deepgram
-  pi-web-dictate.js      browser overlay: ⌘D local-first dictation, ⌥S speak
-  com.roman.musci-server.plist + overlay installer
+  dictate-server.py      local ASR server on :31046 (LaunchAgent; standby keeps it warm)
+  dictate-menubar.py     global ⌘⇧D hotkey (menu-bar app)
+  dictate-webview.ts     pi extension: Meta+D → local/deepgram
+  com.roman.dictate-server.plist, com.roman.dictate-menubar.plist
+  (the browser overlay pi-web-dictate.js lives in pi-web-improvement/)
 results/               raw hypotheses + manifest from the 202-utt run
 docs/PITFALLS.md       why the first benchmark lied, and the fixes
 ```
@@ -129,19 +130,21 @@ docs/PITFALLS.md       why the first benchmark lied, and the fixes
 ## Deployment
 
 The files in `pi-agent/` are the **source of truth** for the live dictation
-stack (server, extension, browser overlay, LaunchAgent). Edit them here, then:
+stack (server, menubar hotkey, pi extension, LaunchAgents). Edit them here,
+then:
 
 ```bash
 ./bin/deploy.sh
 ```
 
-They are deployed to `~/.pi/agent/`, `~/Library/LaunchAgents/` and the pi-web
-`public/` dir — see `bin/deploy.sh` for the exact map. Always `git commit &&
-git push` after operational updates.
+They are deployed to `~/.pi/agent/bin/`, `~/.pi/agent/extensions/` and
+`~/Library/LaunchAgents/` — see `bin/deploy.sh` for the exact map. The pi-web
+browser overlay is not here: it belongs to `pi-web-improvement/`. Always
+`git commit && git push` after operational updates.
 
-`musci-server.py` (bound to `127.0.0.1:31046`) returns
+`dictate-server.py` (bound to `127.0.0.1:31046`) returns
 `Access-Control-Allow-Private-Network: true` alongside open CORS headers so
-Chromium / VS Code Integrated Browser can still reach local Musci dictation
+Chromium / VS Code Integrated Browser can still reach local dictation
 when `pi-web` is served over HTTPS/HTTP2 (e.g. Tailscale Serve, avoiding
 HTTP/1.1's 6-connection per-origin limit).
 
@@ -215,8 +218,9 @@ under the Metal working set (`mx.device_info()['max_recommended_working_set_size
 `com.roman.dictate-menubar`). **⌘⇧D anywhere** (FSNotes, Mail, browser…)
 toggles recording; on stop the transcript is pasted at the cursor
 (clipboard swap + synthetic ⌘V). Engine: **Cohere Transcribe 2.0** (PyTorch
-MPS) via `pi-agent/musci-server.py` on `127.0.0.1:31046` — since 2026-12-27,
-Musci-ASR before; audio stays on Visual state cues: floating red **● REC** banner (AppKit,
+MPS, filler words removed) via `pi-agent/dictate-server.py` on
+`127.0.0.1:31046` — Musci-ASR before 2026-12-27; audio stays on the machine.
+Visual state cues: floating red **● REC** banner (AppKit,
 above all apps/spaces) → orange **⏳ transcribing…** → hidden on paste;
 macOS toasts (Python needs notification permission); start/stop beeps;
 +12 dB capture gain.

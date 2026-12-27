@@ -2,15 +2,15 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-  <key>Label</key><string>com.roman.musci-server</string>
+  <key>Label</key><string>com.roman.dictate-server</string>
   <key>ProgramArguments</key>
   <array>
     <string>/Users/roman/.pi/agent/venvs/asr/bin/python</string>
-    <string>/Users/roman/.pi/agent/bin/musci-server.py</string>
+    <string>/Users/roman/.pi/agent/bin/dictate-server.py</string>
   </array>
   <key>RunAtLoad</key><true/>
   <key>KeepAlive</key><true/>
-  <key>StandardOutPath</key><string>/Users/roman/.pi/agent/logs/musci-server.log</string>
-  <key>StandardErrorPath</key><string>/Users/roman/.pi/agent/logs/musci-server.err.log</string>
+  <key>StandardOutPath</key><string>/Users/roman/.pi/agent/logs/dictate-server.log</string>
+  <key>StandardErrorPath</key><string>/Users/roman/.pi/agent/logs/dictate-server.err.log</string>
 </dict>
 </plist>
