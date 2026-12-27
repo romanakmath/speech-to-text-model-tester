@@ -1,7 +1,7 @@
 # Results — measured WER per language
 
 Run dates: 2026-12-26 (`cohere-mps`), 2026-12-27 (`qwen3asr-mlx` DE/FR/RU) · Apple M4 Pro, 24 GB · Python 3.13 · `transformers 5.27.1`, `torch 2.16` (MPS), `mlx-audio 0.6.13`, `mlx 0.33.0`
-Scoring: `jiwer.process_words` + Whisper normalizers — `EnglishTextNormalizer` for English (unchanged from the first run), `BasicTextNormalizer` for the other languages (the HF Open ASR Leaderboard's choice for non-English). Greedy decoding throughout.
+Scoring: `jiwer.process_words` + Whisper normalizers applied to both references and hypotheses — `EnglishTextNormalizer` for English (unchanged from the first run), `BasicTextNormalizer` for DE/FR/RU (lowercases, strips `[...]`/`<...>`/`(...)`, applies NFKC, turns markers/symbols/punctuation into spaces while keeping precomposed diacritics, and collapses whitespace; the HF Open ASR Leaderboard's choice for non-English). All WERs and `ref-w` denominators use **normalized** word counts; see [Text normalization](../README.md#text-normalization) for details. Greedy decoding throughout.
 Raw hypotheses in this directory (`hyp_*.json`).
 
 **Engines in this round**
@@ -24,7 +24,7 @@ Memory fit was checked before download: `cohere-mps` uses 4.3 GB of weights and 
 
 ## English — LibriSpeech `test-clean`
 
-Same deterministic 202-utterance / 4,056-ref-word subset as the first benchmark run, so the earlier engines carry over unchanged.
+Same deterministic 202-utterance subset (**4,027 raw / 4,056 normalized** reference words) as the first benchmark run, so the earlier engines carry over unchanged.
 
 | Engine (runtime) | **Measured WER (subset)** | Published WER (full set) | subs / del / ins | Wall time, 202 utts |
 |---|---:|---:|---:|---:|
@@ -41,7 +41,7 @@ Cohere is the new leader on the clean-speech set: 0.27 pt below Musci and 0.46 p
 
 ## German — FLEURS `de_de` test
 
-Deterministic subset: every 4th of the 862-utterance test split → **216 utts, 4,641 ref words, 47.5 min audio**.
+Deterministic subset: every 4th of the 862-utterance test split → **216 utts, 4,587 raw / 4,641 normalized ref words, 47.5 min audio**.
 
 | Engine (runtime) | **Measured WER (subset)** | Published WER (leaderboard, German) | subs / del / ins | Wall time |
 |---|---:|---:|---:|---:|
@@ -56,7 +56,7 @@ The other engines from the English table are **not** comparable here: Parakeet-T
 
 ## French — FLEURS `fr_fr` test
 
-Deterministic subset: every 4th of the 1,137-utterance test split → **169 utts, 4,514 ref words, 29.1 min audio**.
+Deterministic subset: every 4th of the 1,137-utterance test split → **169 utts, 4,297 raw / 4,514 normalized ref words, 29.1 min audio**.
 
 | Engine (runtime) | **Measured WER (subset)** | Published WER | subs / del / ins | Wall time |
 |---|---:|---:|---:|---:|
@@ -69,7 +69,7 @@ Two published numbers, and they measure different things. The leaderboard's **8.
 
 ## Russian — FLEURS `ru_ru` test
 
-Deterministic subset: every 4th of the 776-utterance test split → **194 utts, 3,874 ref words, 38.0 min audio**.
+Deterministic subset: every 4th of the 776-utterance test split → **194 utts, 3,841 raw / 3,874 normalized ref words, 38.0 min audio**.
 
 | Engine (runtime) | **Measured WER (subset)** | Published WER | subs / del / ins | Wall time |
 |---|---:|---:|---:|---:|

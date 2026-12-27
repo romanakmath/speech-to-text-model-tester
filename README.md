@@ -7,9 +7,10 @@ exactly what went wrong and how this harness avoids it.
 
 ## Headline result
 
-LibriSpeech `test-clean`, deterministic subset of **202 utterances / 4,027
-reference words** (every 13th of the sorted 2,620), greedy decoding, scored
-with `jiwer` + Whisper's official `EnglishTextNormalizer`.
+LibriSpeech `test-clean`, deterministic subset of **202 utterances / 4,027 raw
+reference words (4,056 normalized)** (every 13th of the sorted 2,620), greedy
+decoding, scored with `jiwer` + Whisper's official `EnglishTextNormalizer` — WER
+uses normalized text (see [Text normalization](#text-normalization)).
 
 | Engine (runtime) | **Measured WER (subset)** | Published WER (full set) | Wall time, 202 utts |
 |---|---:|---:|---:|
@@ -50,6 +51,39 @@ Harder audio (noise, accents, spontaneous speech) is **not** covered by
 `test-clean` — leaderboard averages like [Musci's 4.36%](https://huggingface.co/Musci-research/Musci-ASR-qwen-1019-hf) come from 9 tougher
 datasets (Earnings-22, URGENT24, …). Use `--dataset test-other` for a
 tie-breaker under adverse conditions.
+
+## Text normalization
+
+WER is always computed on **normalized** text — `speechtester/score.py` runs
+the same Whisper normalizer on both reference transcripts and model hypotheses
+so formatting differences (case, punctuation, filler words, spoken vs digit
+numbers) do not count as transcription errors. Every reported WER and `ref-w`
+denominator uses the **normalized** word count, not the raw manifest count
+printed by `manifest.py` / `manifest_fleurs.py`:
+
+| Language | Manifest (utts) | Raw words | Normalized words (`ref-w`) | Diff |
+|---|---|---:|---:|---:|
+| EN | `test-clean` (202) | 4,027 | **4,056** | +29 |
+| DE | FLEURS `de_de` (216) | 4,587 | **4,641** | +54 |
+| FR | FLEURS `fr_fr` (169) | 4,297 | **4,514** | +217 |
+| RU | FLEURS `ru_ru` (194) | 3,841 | **3,874** | +33 |
+
+- **`BasicTextNormalizer` (DE / FR / RU):** lowercases text, removes
+  bracketed/parenthesized annotations (`[...]`, `<...>`, `(...)`), applies
+  Unicode NFKC normalization, turns combining marks, symbols, and punctuation
+  into spaces (splitting e.g. `l'été, déjà!` → `l été déjà`, `10.000` →
+  `10 000`, and Unicode fractions like `29¾` → `293 4`), and collapses repeated
+  whitespace. Precomposed accents/diacritics are kept because `score.py` passes
+  `{}` (falsy for `remove_diacritics`).
+- **`EnglishTextNormalizer` (EN):** applies the same casing/bracket cleanup,
+  then strips fillers (`uh`, `um`, `hmm`, …), expands contractions and titles
+  (`don't` → `do not`, `man's` → `man is`, `Mr.` → `mister`), removes symbols
+  and diacritics, and converts spoken numbers to digits (`two thousand` →
+  `2000`, `twenty seventh eighteen thirty seven` → `27th 1837`). On the 202
+  English utterances, expansions (+37 words) outweigh number contractions
+  (−8), turning **4,027 raw** into **4,056 normalized** words. `score.py` passes
+  an empty spelling map (`{}`), so US/UK variants (`colour`/`color`) stay
+  unchanged.
 
 ## External leaderboards
 
